@@ -1,0 +1,387 @@
+package main
+
+import (
+	"bufio"
+	"crypto/rand"
+	"crypto/sha1"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"sync"
+	"time"
+)
+
+const maxWSMessageSize = 16 * 1024
+
+type WSClient struct {
+	host     string
+	port     int
+	token    string
+	conn     net.Conn
+	reader   *bufio.Reader
+	mu       sync.Mutex
+	closed   bool
+	status   func(bool)
+	senderMu sync.Mutex
+}
+
+func NewWSClient(host string, port int, token string) *WSClient {
+	return &WSClient{host: host, port: port, token: token}
+}
+func (c *WSClient) SetStatusCallback(f func(bool)) { c.status = f }
+func (c *WSClient) addr() string                   { return fmt.Sprintf("%s:%d", c.host, c.port) }
+func (c *WSClient) Connect() error {
+	conn, err := net.DialTimeout("tcp", c.addr(), 5*time.Second)
+	if err != nil {
+		return err
+	}
+	if tc, ok := conn.(*net.TCPConn); ok {
+		_ = tc.SetNoDelay(true)
+	}
+	keyb := make([]byte, 16)
+	if _, err = rand.Read(keyb); err != nil {
+		conn.Close()
+		return err
+	}
+	key := base64.StdEncoding.EncodeToString(keyb)
+	req := fmt.Sprintf("GET /ws HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: %s\r\n\r\n", c.addr(), key)
+	if _, err = io.WriteString(conn, req); err != nil {
+		conn.Close()
+		return err
+	}
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, &http.Request{Method: "GET"})
+	if err != nil {
+		conn.Close()
+		return err
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		conn.Close()
+		return fmt.Errorf("websocket upgrade status %s", resp.Status)
+	}
+	h := sha1.Sum([]byte(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+	if resp.Header.Get("Sec-WebSocket-Accept") != base64.StdEncoding.EncodeToString(h[:]) {
+		conn.Close()
+		return errors.New("invalid websocket accept")
+	}
+	c.mu.Lock()
+	c.conn = conn
+	c.reader = br
+	c.closed = false
+	c.mu.Unlock()
+	if err = c.sendJSON(map[string]any{"v": 1, "type": "auth", "token": c.token}); err != nil {
+		c.Close()
+		return err
+	}
+	typ, payload, err := readWSMessage(br)
+	if err != nil {
+		c.Close()
+		return err
+	}
+	if typ != 1 {
+		c.Close()
+		return errors.New("expected auth response")
+	}
+	var auth struct {
+		Type   string `json:"type"`
+		Reason string `json:"reason"`
+	}
+	if err := json.Unmarshal(payload, &auth); err != nil {
+		c.Close()
+		return err
+	}
+	if auth.Type == "authError" {
+		c.Close()
+		if auth.Reason == "" {
+			auth.Reason = "authentication failed"
+		}
+		return errors.New(auth.Reason)
+	}
+	if auth.Type != "authOk" {
+		c.Close()
+		return fmt.Errorf("expected authOk, got %s", auth.Type)
+	}
+	return nil
+}
+func (c *WSClient) Close() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.closed = true
+	if c.conn == nil {
+		c.reader = nil
+		return
+	}
+	conn := c.conn
+	// The close frame is part of the same serialized write stream as data.
+	_ = writeWSFrame(conn, 8, nil)
+	c.conn = nil
+	c.reader = nil
+	_ = conn.Close()
+}
+func (c *WSClient) Send(m Message) error {
+	obj := map[string]any{"v": 1, "type": m.Type}
+	switch m.Type {
+	case "move", "dragMove":
+		obj["dx"] = m.DX
+		obj["dy"] = m.DY
+		obj["dt"] = m.DT
+	case "scrollMove":
+		obj["dx"] = m.DX
+		obj["dy"] = m.DY
+	case "scrollEnd":
+		obj["vx"] = m.VX
+		obj["vy"] = m.VY
+	case "click":
+		obj["button"] = m.Button
+		obj["count"] = m.Count
+	case "dragStart":
+		if m.Button != "" {
+			obj["button"] = m.Button
+		}
+	case "pinch":
+		obj["direction"] = m.Direction
+	case "gesture":
+		obj["name"] = m.Name
+	}
+	return c.sendJSON(obj)
+}
+func (c *WSClient) sendJSON(v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.conn == nil {
+		return io.ErrClosedPipe
+	}
+	_ = c.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	return writeWSFrame(c.conn, 1, b)
+}
+func writeWSFrame(w io.Writer, typ byte, payload []byte) error {
+	mask := make([]byte, 4)
+	if _, e := rand.Read(mask); e != nil {
+		return e
+	}
+	n := len(payload)
+	headLen := 2
+	if n >= 126 && n <= 65535 {
+		headLen += 2
+	} else if n > 65535 {
+		headLen += 8
+	}
+	buf := make([]byte, headLen+4+n)
+	buf[0] = 0x80 | typ
+	buf[1] = 0x80
+	off := 2
+	switch {
+	case n < 126:
+		buf[1] |= byte(n)
+	case n <= 65535:
+		buf[1] |= 126
+		binary.BigEndian.PutUint16(buf[off:], uint16(n))
+		off += 2
+	default:
+		buf[1] |= 127
+		binary.BigEndian.PutUint64(buf[off:], uint64(n))
+		off += 8
+	}
+	copy(buf[off:], mask)
+	off += 4
+	for i, v := range payload {
+		buf[off+i] = v ^ mask[i%4]
+	}
+	_, err := w.Write(buf)
+	return err
+}
+
+func readWSFrame(r io.Reader) (byte, []byte, error) {
+	_, opcode, payload, err := readWSFrameMeta(r)
+	return opcode, payload, err
+}
+
+func readWSFrameMeta(r io.Reader) (bool, byte, []byte, error) {
+	var h [2]byte
+	if _, e := io.ReadFull(r, h[:]); e != nil {
+		return false, 0, nil, e
+	}
+	fin := h[0]&0x80 != 0
+	opcode := h[0] & 0xf
+	control := opcode >= 8
+	if control && !fin {
+		return false, 0, nil, errors.New("invalid fragmented control frame")
+	}
+	n := uint64(h[1] & 0x7f)
+	if n == 126 {
+		var x [2]byte
+		if _, e := io.ReadFull(r, x[:]); e != nil {
+			return false, 0, nil, e
+		}
+		n = uint64(binary.BigEndian.Uint16(x[:]))
+	} else if n == 127 {
+		var x [8]byte
+		if _, e := io.ReadFull(r, x[:]); e != nil {
+			return false, 0, nil, e
+		}
+		n = binary.BigEndian.Uint64(x[:])
+	}
+	if control && n > 125 {
+		return false, 0, nil, errors.New("control frame too large")
+	}
+	if n > maxWSMessageSize {
+		return false, 0, nil, errors.New("frame too large")
+	}
+	var mask [4]byte
+	if h[1]&0x80 != 0 {
+		if _, e := io.ReadFull(r, mask[:]); e != nil {
+			return false, 0, nil, e
+		}
+	}
+	p := make([]byte, int(n))
+	if _, e := io.ReadFull(r, p); e != nil {
+		return false, 0, nil, e
+	}
+	if h[1]&0x80 != 0 {
+		for i := range p {
+			p[i] ^= mask[i%4]
+		}
+	}
+	return fin, opcode, p, nil
+}
+
+func readWSMessage(r io.Reader) (byte, []byte, error) {
+	fin, opcode, payload, err := readWSFrameMeta(r)
+	if err != nil {
+		return 0, nil, err
+	}
+	if opcode >= 8 || fin {
+		return opcode, payload, nil
+	}
+	if opcode != 1 {
+		return 0, nil, errors.New("invalid fragmented message start")
+	}
+	message := append([]byte(nil), payload...)
+	for !fin {
+		fin, opcode, payload, err = readWSFrameMeta(r)
+		if err != nil {
+			return 0, nil, err
+		}
+		if opcode >= 8 {
+			return 0, nil, errors.New("control frame interleaved in fragmented message")
+		}
+		if opcode != 0 {
+			return 0, nil, errors.New("expected continuation frame")
+		}
+		if len(message)+len(payload) > maxWSMessageSize {
+			return 0, nil, errors.New("message too large")
+		}
+		message = append(message, payload...)
+	}
+	return 1, message, nil
+}
+func (c *WSClient) ReadLoop() error {
+	c.mu.Lock()
+	reader := c.reader
+	conn := c.conn
+	c.mu.Unlock()
+	if reader == nil || conn == nil {
+		return io.ErrClosedPipe
+	}
+	for {
+		_ = conn.SetReadDeadline(time.Now().Add(15 * time.Second))
+		typ, p, e := readWSMessage(reader)
+		if e != nil {
+			return e
+		}
+		switch typ {
+		case 1:
+			var msg struct {
+				Type   string `json:"type"`
+				Reason string `json:"reason"`
+			}
+			if json.Unmarshal(p, &msg) == nil {
+				if msg.Type == "authError" {
+					return errors.New(msg.Reason)
+				}
+				if msg.Type == "replaced" {
+					return errors.New("replaced: " + msg.Reason)
+				}
+				if msg.Type == "ping" {
+					_ = c.writePong(p)
+				}
+			}
+		case 8:
+			return io.EOF
+		case 9:
+			_ = c.writePong(p)
+		}
+	}
+}
+func (c *WSClient) writePong(p []byte) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.conn == nil {
+		return io.ErrClosedPipe
+	}
+	return writeWSFrame(c.conn, 10, p)
+}
+func (c *WSClient) Heartbeat(stop <-chan struct{}) {
+	t := time.NewTicker(3 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case now := <-t.C:
+			if err := c.sendJSON(map[string]any{"v": 1, "type": "ping", "ts": float64(now.UnixNano()) / 1e9}); err != nil {
+				c.Close()
+				return
+			}
+		}
+	}
+}
+func (c *WSClient) Run(stop <-chan struct{}) error {
+	backoff := 500 * time.Millisecond
+	for {
+		if err := c.Connect(); err != nil {
+			select {
+			case <-stop:
+				return err
+			case <-time.After(backoff):
+				if backoff < 3*time.Second {
+					backoff *= 2
+				}
+				continue
+			}
+		}
+		backoff = 500 * time.Millisecond
+		if c.status != nil {
+			c.status(true)
+		}
+		hb := make(chan struct{})
+		go c.Heartbeat(hb)
+		err := c.ReadLoop()
+		close(hb)
+		c.Close()
+		if c.status != nil {
+			c.status(false)
+		}
+		pause := backoff
+		if err != nil && len(err.Error()) >= len("replaced") && err.Error()[:len("replaced")] == "replaced" {
+			pause = 5 * time.Second
+		}
+		select {
+		case <-stop:
+			return err
+		case <-time.After(pause):
+			if backoff < 3*time.Second {
+				backoff *= 2
+			}
+		}
+	}
+}

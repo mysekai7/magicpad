@@ -1,0 +1,39 @@
+#!/bin/sh
+set -eu
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+PID=/tmp/magicpad.pid
+LOG=/tmp/magicpad.log
+LOCK=/tmp/magicpad.lock
+mkdir "$LOCK" 2>/dev/null || exit 0
+trap 'rmdir "$LOCK" 2>/dev/null || true' EXIT
+if [ -f "$PID" ]; then
+  OLD=$(cat "$PID" 2>/dev/null || true)
+  if [ -n "$OLD" ] && kill -0 "$OLD" 2>/dev/null; then
+    kill "$OLD" 2>/dev/null || true
+    i=0
+    while kill -0 "$OLD" 2>/dev/null && [ "$i" -lt 20 ]; do
+      usleep 100000 2>/dev/null || sleep 1
+      i=$((i + 1))
+    done
+    kill -9 "$OLD" 2>/dev/null || true
+  fi
+  rm -f "$PID"
+fi
+HOST=192.168.15.201
+PORT=8765
+DEBUG=""
+if [ -f /mnt/us/extensions/magicpad/config ]; then
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      *:*) HOST=${line%:*}; PORT=${line##*:};;
+      DEBUG=1) DEBUG=1;;
+    esac
+  done < /mnt/us/extensions/magicpad/config
+fi
+TOKEN=/mnt/us/extensions/magicpad/token
+ROTATE=${1:-90}
+THREE=${2:-swipe}
+set -- "$ROOT/bin/magicpad-kindle" --host "$HOST" --port "$PORT" --token-file "$TOKEN" --rotate "$ROTATE" --three "$THREE"
+[ "$DEBUG" = 1 ] && set -- "$@" --debug-stats
+nohup "$@" >>"$LOG" 2>&1 &
+echo $! >"$PID"

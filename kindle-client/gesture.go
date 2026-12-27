@@ -1,0 +1,751 @@
+package main
+
+import (
+	"math"
+	"time"
+)
+
+type Message struct {
+	Type            string
+	DX, DY, DT      float64
+	VX, VY          float64
+	Button          string
+	Count           int
+	Direction, Name string
+}
+type Sender interface{ Send(Message) error }
+type Clock interface{ Now() time.Time }
+type realClock struct{}
+
+func (realClock) Now() time.Time { return time.Now() }
+
+type TouchPoint struct {
+	Slot       int
+	RawX, RawY int
+	X, Y       int
+	TrackingID int32
+}
+
+type scrollSample struct {
+	x, y float64
+	t    time.Time
+}
+
+type GestureEngine struct {
+	sender                                          Sender
+	rotate                                          int
+	scale                                           float64
+	threeMode                                       string
+	pinchMode                                       string
+	edgeDeadZone                                    int
+	now                                             Clock
+	slots                                           map[int]TouchPoint
+	currentSlot                                     int
+	active                                          bool
+	started                                         time.Time
+	lastMoveAt                                      time.Time
+	start                                           map[int]TouchPoint
+	prev                                            map[int]TouchPoint
+	initialCentroidX, initialCentroidY, initialDist float64
+	initialSpread                                   float64
+	lastPinch                                       int
+	mode                                            string
+	moved                                           float64
+	shortcut                                        int
+	shortcutStartX, shortcutStartY                  int
+	graceUntil                                      time.Time
+	lastTap                                         time.Time
+	lastTapX, lastTapY                              int
+	doubleCandidate                                 bool
+	doubleTapDrag                                   bool
+	physPrimary, physSecondary                      bool
+	physLeftDown                                    bool
+	physDownAt                                      time.Time
+	physMoved                                       bool
+	chordStartAt                                    time.Time
+	rightButtonMode                                 string
+	primaryCode, secondaryCode                      uint16
+	startCount                                      int
+	ignored                                         bool
+	exitFired                                       bool
+	cooldown                                        bool
+	scrollSamples                                   []scrollSample
+	scrollLock                                      string
+	scrollSumX, scrollSumY                          float64
+	lastScrollEnd                                   time.Time
+	stats                                           *StatsTracker
+	onExit                                          func()
+}
+
+func NewGestureEngine(s Sender) *GestureEngine {
+	return &GestureEngine{sender: s, scale: 1.15, threeMode: "swipe", pinchMode: "apps", edgeDeadZone: 20, rightButtonMode: "right", primaryCode: KEY_PAGEUP, secondaryCode: KEY_PAGEDOWN, now: realClock{}, slots: map[int]TouchPoint{}, currentSlot: 0, shortcut: -1}
+}
+func (g *GestureEngine) SetPinchMode(v string) {
+	if v == "zoom" {
+		g.pinchMode = "zoom"
+	} else {
+		g.pinchMode = "apps"
+	}
+}
+func (g *GestureEngine) SetDoubleTapDrag(v bool) { g.doubleTapDrag = v }
+func (g *GestureEngine) SetRotation(v int) {
+	g.rotate = v
+	g.primaryCode, g.secondaryCode = PhysicalButtons(v)
+}
+func (g *GestureEngine) SetScale(v float64) {
+	if v > 0 {
+		g.scale = v
+	}
+}
+func (g *GestureEngine) SetRightButtonMode(v string) {
+	if v == "missionControl" {
+		g.rightButtonMode = v
+	} else {
+		g.rightButtonMode = "right"
+	}
+}
+func (g *GestureEngine) SetEdgeDeadZone(v int) {
+	if v >= 0 {
+		g.edgeDeadZone = v
+	}
+}
+func (g *GestureEngine) SetThreeMode(v string) {
+	if v == "swipe" {
+		g.threeMode = v
+	} else {
+		g.threeMode = "drag"
+	}
+}
+func (g *GestureEngine) SetClock(c Clock) {
+	if c != nil {
+		g.now = c
+	}
+}
+func (g *GestureEngine) SetExitCallback(f func())        { g.onExit = f }
+func (g *GestureEngine) SetStatsTracker(s *StatsTracker) { g.stats = s }
+func (g *GestureEngine) Reset() {
+	g.slots = map[int]TouchPoint{}
+	g.start = nil
+	g.prev = nil
+	g.active = false
+	g.mode = ""
+	g.cooldown = false
+	g.physLeftDown = false
+	g.physMoved = false
+	g.startCount = 0
+	g.ignored = false
+	g.exitFired = false
+	g.shortcut = -1
+	g.scrollSamples = nil
+	g.lastScrollEnd = time.Time{}
+}
+func (g *GestureEngine) send(m Message) {
+	if g.stats != nil {
+		g.stats.RecordEvent(m)
+	}
+	if g.sender != nil {
+		_ = g.sender.Send(m)
+	}
+}
+func (g *GestureEngine) ProcessEvent(e InputEvent) {
+	switch e.Type {
+	case EV_ABS:
+		p := g.slots[g.currentSlot]
+		p.Slot = g.currentSlot
+		switch e.Code {
+		case ABS_MT_SLOT:
+			g.currentSlot = int(e.Value)
+			return
+		case ABS_MT_TRACKING_ID:
+			p.TrackingID = e.Value
+			if e.Value < 0 {
+				delete(g.slots, g.currentSlot)
+			} else {
+				g.slots[g.currentSlot] = p
+			}
+		case ABS_MT_POSITION_X:
+			p.RawX = int(e.Value)
+			g.slots[g.currentSlot] = p
+		case ABS_MT_POSITION_Y:
+			p.RawY = int(e.Value)
+			g.slots[g.currentSlot] = p
+		}
+	case EV_SYN:
+		switch e.Code {
+		case SYN_REPORT:
+			g.frame()
+		case SYN_DROPPED:
+			g.slots = map[int]TouchPoint{}
+			g.Reset()
+			g.send(Message{Type: "cancel"})
+		}
+	}
+}
+func copyPoints(in map[int]TouchPoint) map[int]TouchPoint {
+	out := make(map[int]TouchPoint, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+func (g *GestureEngine) orientedPoints(in map[int]TouchPoint) map[int]TouchPoint {
+	out := make(map[int]TouchPoint, len(in))
+	for slot, p := range in {
+		p.Slot = slot
+		p.X, p.Y, _, _ = Transform(p.RawX, p.RawY, g.rotate)
+		out[slot] = p
+	}
+	return out
+}
+func centroid(m map[int]TouchPoint) (float64, float64) {
+	var x, y float64
+	for _, p := range m {
+		x += float64(p.X)
+		y += float64(p.Y)
+	}
+	if len(m) == 0 {
+		return 0, 0
+	}
+	return x / float64(len(m)), y / float64(len(m))
+}
+func spreadRadius(m map[int]TouchPoint) float64 {
+	if len(m) < 2 {
+		return 0
+	}
+	cx, cy := centroid(m)
+	var sum float64
+	for _, p := range m {
+		sum += math.Hypot(float64(p.X)-cx, float64(p.Y)-cy)
+	}
+	return sum / float64(len(m))
+}
+func pairDist(m map[int]TouchPoint) float64 {
+	if len(m) < 2 {
+		return 0
+	}
+	var a, b TouchPoint
+	i := 0
+	for _, p := range m {
+		if i == 0 {
+			a = p
+		} else {
+			b = p
+		}
+		i++
+		if i == 2 {
+			break
+		}
+	}
+	return math.Hypot(float64(a.X-b.X), float64(a.Y-b.Y))
+}
+func (g *GestureEngine) shortcutFor(m map[int]TouchPoint) (int, bool) {
+	if len(m) != 1 {
+		return -1, false
+	}
+	for _, p := range m {
+		_, y, w, h := Transform(p.RawX, p.RawY, g.rotate)
+		if y >= h-110 {
+			// Use oriented coordinates for the shortcut columns.
+			x, _, _, _ := Transform(p.RawX, p.RawY, g.rotate)
+			return min(3, x/(w/4)), true
+		}
+	}
+	return -1, false
+}
+func min(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+func max(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+func (g *GestureEngine) frame() {
+	n := len(g.slots)
+	prevCount := len(g.prev)
+	now := g.now.Now()
+	if g.stats != nil {
+		g.stats.RecordFrame(now)
+	}
+	current := g.orientedPoints(g.slots)
+
+	startedThisFrame := false
+	if !g.active && n > 0 {
+		startedThisFrame = true
+		g.active = true
+		g.startCount = n
+		g.started = now
+		g.lastMoveAt = now
+		g.start = copyPoints(current)
+		g.prev = copyPoints(current)
+		g.moved = 0
+		g.mode = ""
+		g.lastPinch = 0
+		g.initialCentroidX, g.initialCentroidY = centroid(current)
+		g.initialDist = pairDist(current)
+		g.initialSpread = spreadRadius(current)
+		g.graceUntil = now.Add(15 * time.Millisecond)
+		g.shortcut = -1
+		g.ignored = false
+		g.scrollSamples = nil
+		g.scrollLock, g.scrollSumX, g.scrollSumY = "", 0, 0
+		if !g.physLeftDown && !g.lastScrollEnd.IsZero() && now.Sub(g.lastScrollEnd) <= 2500*time.Millisecond {
+			g.send(Message{Type: "cancel"})
+		}
+		if z, ok := g.shortcutFor(current); ok {
+			g.shortcut = z
+			for _, p := range current {
+				g.shortcutStartX, g.shortcutStartY = p.X, p.Y
+			}
+		}
+		if g.shortcut < 0 && g.edgeDeadZone > 0 {
+			for _, p := range current {
+				_, _, w, h := Transform(p.RawX, p.RawY, g.rotate)
+				// The bottom shortcut strip is intentionally not an edge dead zone.
+				if p.Y >= h-110 {
+					continue
+				}
+				if p.X < g.edgeDeadZone || p.X >= w-g.edgeDeadZone || p.Y < g.edgeDeadZone || p.Y >= h-g.edgeDeadZone {
+					g.ignored = true
+				}
+			}
+		}
+		if len(current) == 1 && !g.cooldown && !g.lastTap.IsZero() && now.Sub(g.lastTap) < 300*time.Millisecond {
+			var p TouchPoint
+			for _, v := range current {
+				p = v
+			}
+			g.doubleCandidate = math.Hypot(float64(p.X-g.lastTapX), float64(p.Y-g.lastTapY)) <= 45
+		} else {
+			g.doubleCandidate = false
+		}
+	}
+
+	if g.active && !startedThisFrame && n > prevCount && g.mode == "" && !g.cooldown {
+		g.startCount = max(g.startCount, n)
+		g.start = copyPoints(current)
+		g.prev = copyPoints(current)
+		g.initialCentroidX, g.initialCentroidY = centroid(current)
+		g.initialDist = pairDist(current)
+		g.initialSpread = spreadRadius(current)
+		g.moved = 0
+		g.shortcut = -1
+		g.doubleCandidate = false
+		g.scrollSamples = nil
+	}
+
+	if g.active {
+		g.update(now, current)
+		if g.mode == "threeDrag" && n < 3 {
+			g.send(Message{Type: "dragEnd"})
+			g.mode = "threeDone"
+			g.cooldown = true
+		}
+	}
+	if n == 0 && g.active {
+		g.finish(now)
+	}
+	if g.active {
+		g.prev = copyPoints(current)
+	} else {
+		g.prev = nil
+	}
+}
+func (g *GestureEngine) moveDT(now time.Time) float64 {
+	dt := now.Sub(g.lastMoveAt).Seconds()
+	if dt < 0.004 {
+		dt = 0.004
+	}
+	if dt > 0.1 {
+		dt = 0.1
+	}
+	g.lastMoveAt = now
+	return dt
+}
+func (g *GestureEngine) startPoint() TouchPoint {
+	for _, p := range g.start {
+		return p
+	}
+	return TouchPoint{}
+}
+
+func (g *GestureEngine) update(now time.Time, current map[int]TouchPoint) {
+	n := len(current)
+	if n == 0 || g.cooldown {
+		return
+	}
+	if n < g.startCount && g.mode == "" {
+		return
+	}
+	cx, cy := centroid(current)
+	dx := cx - g.initialCentroidX
+	dy := cy - g.initialCentroidY
+	travel := math.Hypot(dx, dy)
+	if travel > g.moved {
+		g.moved = travel
+	}
+	if g.ignored {
+		return
+	}
+	if g.shortcut >= 0 {
+		for _, p := range current {
+			if math.Hypot(float64(p.X-g.shortcutStartX), float64(p.Y-g.shortcutStartY)) >= 35 {
+				g.shortcut = -1
+			}
+			break
+		}
+		return
+	}
+	switch n {
+	case 1:
+		if g.startCount >= 2 && g.mode == "" {
+			return
+		}
+		var p, sp TouchPoint
+		for _, v := range current {
+			p = v
+		}
+		for _, v := range g.prev {
+			sp = v
+		}
+		ddx, ddy := p.X-sp.X, p.Y-sp.Y
+		if now.Before(g.graceUntil) && g.moved < 10 {
+			return
+		}
+		if ddx == 0 && ddy == 0 {
+			return
+		}
+		dt := g.moveDT(now)
+		if g.physLeftDown {
+			g.mode = "physDrag"
+			g.send(Message{Type: "dragMove", DX: float64(ddx) * g.scale, DY: float64(ddy) * g.scale, DT: dt})
+			return
+		}
+		if g.doubleTapDrag && g.doubleCandidate && g.moved > 20 {
+			if g.mode != "drag" {
+				g.mode = "drag"
+				g.send(Message{Type: "dragStart", Button: "left"})
+			}
+			g.send(Message{Type: "dragMove", DX: float64(ddx) * g.scale, DY: float64(ddy) * g.scale, DT: dt})
+			return
+		}
+		if g.mode == "" && g.moved >= 10 {
+			g.mode = "move"
+			ddx = p.X - g.startPoint().X
+			ddy = p.Y - g.startPoint().Y
+		}
+		if g.mode == "move" {
+			g.send(Message{Type: "move", DX: float64(ddx) * g.scale, DY: float64(ddy) * g.scale, DT: dt})
+		}
+	case 2:
+		if g.startCount >= 3 && g.mode == "" {
+			return
+		}
+		if g.mode == "" {
+			if g.pinchMode == "apps" {
+				spreadDelta := spreadRadius(current) - g.initialSpread
+				if spreadDelta < -35 && math.Abs(spreadDelta)*2 > 1.3*travel {
+					g.mode = "pinch"
+					g.send(Message{Type: "gesture", Name: "launchpad"})
+					g.cooldown = true
+					return
+				}
+				if spreadDelta > 40 && math.Abs(spreadDelta)*2 > 1.3*travel {
+					g.mode = "pinch"
+					g.send(Message{Type: "gesture", Name: "showDesktop"})
+					g.cooldown = true
+					return
+				}
+			} else {
+				d := pairDist(current)
+				if math.Abs(d-g.initialDist) > 50 && math.Abs(d-g.initialDist) > 1.3*travel {
+					g.mode = "pinch"
+				}
+			}
+			if g.mode == "" && travel > 12 {
+				g.mode = "scroll"
+				g.scrollLock = ""
+				g.scrollSumX, g.scrollSumY = 0, 0
+				g.scrollSamples = []scrollSample{{x: cx, y: cy, t: now}}
+				g.send(Message{Type: "scrollStart"})
+			}
+		}
+		if g.mode == "scroll" {
+			pcx, pcy := centroid(g.prev)
+			dx, dy := cx-pcx, cy-pcy
+			g.scrollSumX += dx
+			g.scrollSumY += dy
+			if g.scrollLock == "" && math.Abs(g.scrollSumX)+math.Abs(g.scrollSumY) >= 18 {
+				if math.Abs(g.scrollSumY) > 2.2*math.Abs(g.scrollSumX) {
+					g.scrollLock = "vertical"
+				} else if math.Abs(g.scrollSumX) > 2.2*math.Abs(g.scrollSumY) {
+					g.scrollLock = "horizontal"
+				} else {
+					g.scrollLock = "free"
+				}
+			}
+			if g.scrollLock == "vertical" {
+				dx = 0
+				if math.Abs(g.scrollSumX) > 28 {
+					g.scrollLock = "free"
+					dx = cx - pcx
+				}
+			} else if g.scrollLock == "horizontal" {
+				dy = 0
+				if math.Abs(g.scrollSumY) > 28 {
+					g.scrollLock = "free"
+					dy = cy - pcy
+				}
+			}
+			ss := g.scale * 0.65
+			g.send(Message{Type: "scrollMove", DX: dx * ss, DY: dy * ss})
+			g.scrollSamples = append(g.scrollSamples, scrollSample{x: cx, y: cy, t: now})
+			g.trimScrollSamples(now)
+		}
+		if g.mode == "pinch" && g.pinchMode == "zoom" {
+			d := pairDist(current)
+			delta := d - g.initialDist
+			step := int(math.Abs(delta) / 60)
+			if step > g.lastPinch {
+				dir := "out"
+				if delta < 0 {
+					dir = "in"
+				}
+				for i := g.lastPinch; i < step; i++ {
+					g.send(Message{Type: "pinch", Direction: dir})
+				}
+				g.lastPinch = step
+			}
+		}
+	case 3:
+		if g.mode == "" && g.pinchMode == "apps" {
+			spreadDelta := spreadRadius(current) - g.initialSpread
+			if spreadDelta < -35 && math.Abs(spreadDelta)*2 > 1.3*travel {
+				g.mode = "pinch"
+				g.send(Message{Type: "gesture", Name: "launchpad"})
+				g.cooldown = true
+				return
+			}
+			if spreadDelta > 40 && math.Abs(spreadDelta)*2 > 1.3*travel {
+				g.mode = "pinch"
+				g.send(Message{Type: "gesture", Name: "showDesktop"})
+				g.cooldown = true
+				return
+			}
+		}
+		if g.threeMode == "drag" {
+			if g.mode == "" && travel > 20 {
+				g.mode = "threeDrag"
+				g.send(Message{Type: "dragStart", Button: "left"})
+			}
+			if g.mode == "threeDrag" {
+				pcx, pcy := centroid(g.prev)
+				g.send(Message{Type: "dragMove", DX: (cx - pcx) * g.scale, DY: (cy - pcy) * g.scale, DT: g.moveDT(now)})
+			}
+		}
+		if g.threeMode == "swipe" && g.mode == "" && travel > 110 {
+			g.mode = "swipe"
+			if math.Abs(dx) > math.Abs(dy) {
+				if dx < 0 {
+					g.send(Message{Type: "gesture", Name: "spaceRight"})
+				} else {
+					g.send(Message{Type: "gesture", Name: "spaceLeft"})
+				}
+			} else if dy < 0 {
+				g.send(Message{Type: "gesture", Name: "missionControl"})
+			} else {
+				g.send(Message{Type: "gesture", Name: "appExpose"})
+			}
+			g.cooldown = true
+		}
+	}
+}
+func (g *GestureEngine) trimScrollSamples(now time.Time) {
+	cutoff := now.Add(-80 * time.Millisecond)
+	first := 0
+	for first < len(g.scrollSamples) && g.scrollSamples[first].t.Before(cutoff) {
+		first++
+	}
+	if first > 0 {
+		g.scrollSamples = append([]scrollSample(nil), g.scrollSamples[first:]...)
+	}
+}
+func (g *GestureEngine) finish(now time.Time) {
+	n := len(g.start)
+	if g.shortcut >= 0 && now.Sub(g.started) < 350*time.Millisecond && g.moved < 35 {
+		names := []string{"missionControl", "spaceLeft", "spaceRight", "launchpad"}
+		if g.stats != nil {
+			g.stats.RecordShortcut()
+		}
+		g.send(Message{Type: "gesture", Name: names[g.shortcut]})
+		g.resetAfterAllUp()
+		return
+	}
+	if g.mode == "scroll" {
+		vx, vy := g.velocity(now)
+		ss := g.scale * 0.65
+		g.send(Message{Type: "scrollEnd", VX: vx * ss, VY: vy * ss})
+		g.lastScrollEnd = now
+	}
+	if g.mode == "threeDrag" {
+		g.send(Message{Type: "dragEnd"})
+	}
+	if g.mode == "drag" {
+		g.send(Message{Type: "dragEnd"})
+	}
+	// A physDrag is owned by the physical button. Do not release it when a
+	// finger lifts; the button release below is the only dragEnd for it.
+	if g.mode == "pinch" || g.mode == "threeDrag" || g.mode == "swipe" || g.mode == "drag" {
+		g.cooldown = true
+	}
+	elapsed := now.Sub(g.started)
+	isCleanTap := g.mode == "" && elapsed < 280*time.Millisecond && g.moved < 26
+	isFastRolledTap := g.mode == "move" && elapsed < 170*time.Millisecond && g.moved < 24
+	if n == 1 && (isCleanTap || isFastRolledTap) {
+		if g.stats != nil {
+			g.stats.RecordTap(elapsed, g.moved)
+		}
+		// Emit each tap as an individual left click. This preserves native
+		// double/triple-click recognition in the receiver without making the
+		// gesture engine synthesize a drag or swallow the second tap.
+		g.send(Message{Type: "click", Button: "left", Count: 1})
+		g.lastTap = now
+		for _, p := range g.start {
+			g.lastTapX, g.lastTapY = p.X, p.Y
+		}
+	}
+	if g.mode == "" && g.startCount == 2 && now.Sub(g.started) < 260*time.Millisecond && g.moved < 28 {
+		g.send(Message{Type: "click", Button: "right", Count: 1})
+	} else if g.mode == "" && g.startCount == 2 && g.stats != nil {
+		g.stats.RecordUntappedLift()
+	}
+	if g.mode == "" && g.startCount == 3 && now.Sub(g.started) < 300*time.Millisecond && g.moved < 28 {
+		g.send(Message{Type: "click", Button: "middle", Count: 1})
+	} else if g.mode == "" && g.startCount == 3 && g.stats != nil {
+		g.stats.RecordUntappedLift()
+	}
+	g.resetAfterAllUp()
+}
+func (g *GestureEngine) resetAfterAllUp() {
+	g.active = false
+	g.cooldown = false
+	g.mode = ""
+	g.startCount = 0
+	g.ignored = false
+	g.shortcut = -1
+	g.scrollSamples = nil
+	g.scrollLock = ""
+	g.scrollSumX, g.scrollSumY = 0, 0
+}
+func (g *GestureEngine) velocity(now time.Time) (float64, float64) {
+	g.trimScrollSamples(now)
+	if len(g.scrollSamples) < 2 {
+		return 0, 0
+	}
+	var vx, vy, weights float64
+	for i := 1; i < len(g.scrollSamples); i++ {
+		a, b := g.scrollSamples[i-1], g.scrollSamples[i]
+		dt := b.t.Sub(a.t).Seconds()
+		if dt < 0.004 {
+			dt = 0.004
+		}
+		x, y := (b.x-a.x)/dt, (b.y-a.y)/dt
+		const maxVelocity = 5000.0
+		if x > maxVelocity {
+			x = maxVelocity
+		}
+		if x < -maxVelocity {
+			x = -maxVelocity
+		}
+		if y > maxVelocity {
+			y = maxVelocity
+		}
+		if y < -maxVelocity {
+			y = -maxVelocity
+		}
+		weight := float64(i)
+		vx += x * weight
+		vy += y * weight
+		weights += weight
+	}
+	if weights == 0 {
+		return 0, 0
+	}
+	vx /= weights
+	vy /= weights
+	if g.scrollLock == "vertical" {
+		vx = 0
+	}
+	if g.scrollLock == "horizontal" {
+		vy = 0
+	}
+	return vx, vy
+}
+func (g *GestureEngine) exit() {
+	if g.exitFired {
+		return
+	}
+	g.exitFired = true
+	g.send(Message{Type: "cancel"})
+	if g.onExit != nil {
+		g.onExit()
+	}
+}
+func (g *GestureEngine) ProcessKeyEvent(e InputEvent) {
+	if e.Type != EV_KEY || (e.Code != g.primaryCode && e.Code != g.secondaryCode) {
+		return
+	}
+	now := g.now.Now()
+	down := e.Value != 0
+	if e.Code == g.primaryCode {
+		if down && !g.physPrimary {
+			g.physPrimary = true
+			g.physDownAt = now
+			g.physMoved = false
+			g.physLeftDown = !g.physSecondary
+			if g.physLeftDown {
+				g.send(Message{Type: "dragStart", Button: "left"})
+			}
+			if g.physSecondary {
+				g.chordStartAt = now
+			}
+		} else if !down && g.physPrimary {
+			g.physPrimary = false
+			if g.physLeftDown {
+				g.send(Message{Type: "dragEnd"})
+				g.physLeftDown = false
+			}
+			g.chordStartAt = time.Time{}
+		}
+	} else {
+		if down && !g.physSecondary {
+			g.physSecondary = true
+			if g.physPrimary {
+				g.chordStartAt = now
+			} else if g.rightButtonMode == "missionControl" {
+				g.send(Message{Type: "gesture", Name: "missionControl"})
+			} else {
+				g.send(Message{Type: "click", Button: "right", Count: 1})
+			}
+		} else if !down {
+			g.physSecondary = false
+			g.chordStartAt = time.Time{}
+		}
+	}
+	g.checkExitChord(now)
+}
+func (g *GestureEngine) checkExitChord(now time.Time) {
+	if g.physPrimary && g.physSecondary && g.chordStartAt.IsZero() {
+		g.chordStartAt = now
+	}
+	if g.physPrimary && g.physSecondary && !g.exitFired && !g.chordStartAt.IsZero() && now.Sub(g.chordStartAt) >= 1200*time.Millisecond {
+		g.exit()
+	}
+}
+func (g *GestureEngine) CheckTimers() {
+	g.checkExitChord(g.now.Now())
+}

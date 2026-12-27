@@ -1,0 +1,453 @@
+package main
+
+import (
+	"fmt"
+	"image"
+	"image/color"
+	"image/png"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+	"time"
+)
+
+const uiPNGPath = "/tmp/magicpad_ui.png"
+
+// 5x7 bitmap glyphs for UI labels and date text.
+var glyphs = map[rune][7]uint8{
+	' ': {0, 0, 0, 0, 0, 0, 0}, '.': {0, 0, 0, 0, 0, 12, 12}, '-': {0, 0, 0, 31, 0, 0, 0},
+	'<': {2, 4, 8, 16, 8, 4, 2}, '>': {8, 4, 2, 1, 2, 4, 8}, '/': {1, 2, 4, 8, 16, 0, 0},
+	':': {0, 4, 0, 0, 0, 4, 0}, '(': {2, 4, 8, 8, 8, 4, 2}, ')': {8, 4, 2, 2, 2, 4, 8},
+	'A': {14, 17, 17, 31, 17, 17, 17}, 'B': {30, 17, 17, 30, 17, 17, 30}, 'C': {14, 17, 16, 16, 16, 17, 14},
+	'D': {30, 17, 17, 17, 17, 17, 30}, 'E': {31, 16, 16, 30, 16, 16, 31}, 'F': {31, 16, 16, 30, 16, 16, 16},
+	'G': {14, 17, 16, 23, 17, 17, 15}, 'H': {17, 17, 17, 31, 17, 17, 17}, 'I': {31, 4, 4, 4, 4, 4, 31},
+	'J': {7, 2, 2, 2, 2, 18, 12}, 'K': {17, 18, 20, 24, 20, 18, 17}, 'L': {16, 16, 16, 16, 16, 16, 31},
+	'M': {17, 27, 21, 21, 17, 17, 17}, 'N': {17, 25, 21, 19, 17, 17, 17}, 'O': {14, 17, 17, 17, 17, 17, 14},
+	'P': {30, 17, 17, 30, 16, 16, 16}, 'Q': {14, 17, 17, 17, 21, 18, 13}, 'R': {30, 17, 17, 30, 20, 18, 17},
+	'S': {15, 16, 16, 14, 1, 1, 30}, 'T': {31, 4, 4, 4, 4, 4, 4}, 'U': {17, 17, 17, 17, 17, 17, 14},
+	'V': {17, 17, 17, 17, 17, 10, 4}, 'W': {17, 17, 17, 21, 21, 21, 10}, 'X': {17, 17, 10, 4, 10, 17, 17},
+	'Y': {17, 17, 10, 4, 4, 4, 4}, 'Z': {31, 1, 2, 4, 8, 16, 31},
+	'0': {14, 17, 19, 21, 25, 17, 14}, '1': {4, 12, 4, 4, 4, 4, 14}, '2': {14, 17, 1, 2, 4, 8, 31},
+	'3': {30, 1, 1, 14, 1, 1, 30}, '4': {2, 6, 10, 18, 31, 2, 2}, '5': {31, 16, 16, 30, 1, 1, 30},
+	'6': {14, 16, 16, 30, 17, 17, 14}, '7': {31, 1, 2, 4, 8, 8, 8}, '8': {14, 17, 17, 14, 17, 17, 14},
+	'9': {14, 17, 17, 15, 1, 1, 14},
+}
+
+// Segment bitmasks: bit0=top(a), bit1=topRight(b), bit2=botRight(c),
+// bit3=bot(d), bit4=botLeft(e), bit5=topLeft(f), bit6=mid(g).
+var clockSegments = [10]uint8{
+	0b0111111, // 0
+	0b0000110, // 1
+	0b1011011, // 2
+	0b1001111, // 3
+	0b1100110, // 4
+	0b1101101, // 5
+	0b1111101, // 6
+	0b0000111, // 7
+	0b1111111, // 8
+	0b1101111, // 9
+}
+
+type renderRequest struct {
+	full bool
+	now  time.Time
+}
+
+type Display struct {
+	enabled  bool
+	mu       sync.Mutex
+	path     string
+	rotate   int
+	three    string
+	status   bool
+	loc      *time.Location
+	reqCh    chan renderRequest
+	stopCh   chan struct{}
+	doneCh   chan struct{}
+	started  bool
+	stopped  bool
+}
+
+func NewDisplay(enabled bool) *Display {
+	return &Display{
+		enabled: enabled,
+		path:    "/mnt/us/usbnet/bin/fbink",
+		three:   "swipe",
+		loc:     time.FixedZone("LOCAL", 8*3600),
+	}
+}
+
+func (d *Display) SetTZOffsetHours(hours int) {
+	d.mu.Lock()
+	d.loc = time.FixedZone("LOCAL", hours*3600)
+	d.mu.Unlock()
+}
+
+func (d *Display) Location() *time.Location {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.loc == nil {
+		return time.Local
+	}
+	return d.loc
+}
+
+func (d *Display) run(args ...string) {
+	if !d.enabled {
+		return
+	}
+	if _, e := os.Stat(d.path); e != nil {
+		return
+	}
+	_ = exec.Command(d.path, args...).Run()
+}
+
+func setPixel(img *image.Gray, x, y int, c uint8) {
+	if x >= 0 && y >= 0 && x < img.Bounds().Dx() && y < img.Bounds().Dy() {
+		img.SetGray(x, y, color.Gray{Y: c})
+	}
+}
+
+func drawOrientedPixel(img *image.Gray, x, y, rotate int, c uint8) {
+	rx, ry := InverseTransform(x, y, rotate)
+	setPixel(img, rx, ry, c)
+}
+
+func drawLine(img *image.Gray, x0, y0, x1, y1, rotate int, c uint8) {
+	if x0 == x1 {
+		for y := y0; y <= y1; y++ {
+			drawOrientedPixel(img, x0, y, rotate, c)
+		}
+		return
+	}
+	if y0 == y1 {
+		for x := x0; x <= x1; x++ {
+			drawOrientedPixel(img, x, y0, rotate, c)
+		}
+	}
+}
+
+func fillRoundedRect(img *image.Gray, x, y, w, h, r, rotate int, c uint8) {
+	if w <= 0 || h <= 0 {
+		return
+	}
+	if r < 0 {
+		r = 0
+	}
+	if r*2 > w {
+		r = w / 2
+	}
+	if r*2 > h {
+		r = h / 2
+	}
+	r2 := r * r
+	for dy := 0; dy < h; dy++ {
+		for dx := 0; dx < w; dx++ {
+			cx, cy := 0, 0
+			inCorner := false
+			if dx < r && dy < r {
+				cx, cy, inCorner = r-1-dx, r-1-dy, true
+			} else if dx >= w-r && dy < r {
+				cx, cy, inCorner = dx-(w-r), r-1-dy, true
+			} else if dx < r && dy >= h-r {
+				cx, cy, inCorner = r-1-dx, dy-(h-r), true
+			} else if dx >= w-r && dy >= h-r {
+				cx, cy, inCorner = dx-(w-r), dy-(h-r), true
+			}
+			if inCorner && cx*cx+cy*cy > r2 {
+				continue
+			}
+			drawOrientedPixel(img, x+dx, y+dy, rotate, c)
+		}
+	}
+}
+
+func drawClockDigit(img *image.Gray, digit, x, y, w, h, stroke, rotate int, c uint8) {
+	if digit < 0 || digit > 9 {
+		return
+	}
+	mask := clockSegments[digit]
+	r := stroke / 2
+	midY := y + h/2
+	upperH := midY + stroke/2 - y
+	lowerY := midY - stroke/2
+	lowerH := y + h - lowerY
+
+	if mask&(1<<0) != 0 { // top
+		fillRoundedRect(img, x, y, w, stroke, r, rotate, c)
+	}
+	if mask&(1<<1) != 0 { // top-right
+		fillRoundedRect(img, x+w-stroke, y, stroke, upperH, r, rotate, c)
+	}
+	if mask&(1<<2) != 0 { // bottom-right
+		fillRoundedRect(img, x+w-stroke, lowerY, stroke, lowerH, r, rotate, c)
+	}
+	if mask&(1<<3) != 0 { // bottom
+		fillRoundedRect(img, x, y+h-stroke, w, stroke, r, rotate, c)
+	}
+	if mask&(1<<4) != 0 { // bottom-left
+		fillRoundedRect(img, x, lowerY, stroke, lowerH, r, rotate, c)
+	}
+	if mask&(1<<5) != 0 { // top-left
+		fillRoundedRect(img, x, y, stroke, upperH, r, rotate, c)
+	}
+	if mask&(1<<6) != 0 { // middle
+		fillRoundedRect(img, x, lowerY, w, stroke, r, rotate, c)
+	}
+}
+
+func drawClockColon(img *image.Gray, cx, y, h, stroke, rotate int, c uint8) {
+	r := stroke / 2
+	dot1Y := y + h/3 - stroke/2
+	dot2Y := y + 2*h/3 - stroke/2
+	fillRoundedRect(img, cx-stroke/2, dot1Y, stroke, stroke, r, rotate, c)
+	fillRoundedRect(img, cx-stroke/2, dot2Y, stroke, stroke, r, rotate, c)
+}
+
+func drawText(img *image.Gray, text string, x, y, scale, rotate int, c uint8) int {
+	if scale < 1 {
+		scale = 1
+	}
+	start := x
+	for _, r := range strings.ToUpper(text) {
+		if r == '\n' {
+			y += 8 * scale
+			x = start
+			continue
+		}
+		g := glyphs[r]
+		for gy, row := range g {
+			for gx := 0; gx < 5; gx++ {
+				if row&(1<<uint(4-gx)) == 0 {
+					continue
+				}
+				for sy := 0; sy < scale; sy++ {
+					for sx := 0; sx < scale; sx++ {
+						drawOrientedPixel(img, x+gx*scale+sx, y+gy*scale+sy, rotate, c)
+					}
+				}
+			}
+		}
+		x += 6 * scale
+	}
+	return x
+}
+
+func drawCentered(img *image.Gray, text string, boxX, boxW, y, scale, rotate int, c uint8) {
+	width := len([]rune(text)) * 6 * scale
+	drawText(img, text, boxX+(boxW-width)/2, y, scale, rotate, c)
+}
+
+// RenderUIImage renders using the current time (kept for compatibility).
+func RenderUIImage(path string, rotate int, connected bool, threeMode string) error {
+	return RenderUIImageAt(path, rotate, connected, threeMode, time.Now())
+}
+
+// RenderUIImageAt renders a raw 1264x1680 grayscale PNG with a centered
+// minimalist desk clock and pixel-aligned bottom shortcut bar.
+func RenderUIImageAt(path string, rotate int, connected bool, threeMode string, now time.Time) error {
+	img := image.NewGray(image.Rect(0, 0, RawWidth, RawHeight))
+	for i := range img.Pix {
+		img.Pix[i] = 255
+	}
+	_, _, w, h := Transform(0, 0, rotate)
+
+	// Subtle outer border
+	for x := 0; x < w; x++ {
+		drawOrientedPixel(img, x, 0, rotate, 190)
+		drawOrientedPixel(img, x, h-1, rotate, 190)
+	}
+	for y := 0; y < h; y++ {
+		drawOrientedPixel(img, 0, y, rotate, 190)
+		drawOrientedPixel(img, w-1, y, rotate, 190)
+	}
+
+	// Minimal top header
+	status := "RECONNECTING"
+	statusColor := uint8(140)
+	if connected {
+		status = "CONNECTED"
+		statusColor = 80
+	}
+	mode := "SWIPE"
+	if strings.ToLower(threeMode) == "drag" {
+		mode = "DRAG"
+	}
+	drawText(img, "MAGICPAD", 36, 28, 3, rotate, 120)
+	right := status + "  3F:" + mode
+	drawText(img, right, w-36-len([]rune(right))*18, 28, 3, rotate, statusColor)
+
+	// Huge centered minimalist desk clock
+	barY := h - 110
+	padCenterY := (64 + barY) / 2
+
+	dw, dh, stroke, gap, colonW := 165, 290, 28, 42, 74
+	if w < 1400 {
+		dw, dh, stroke, gap, colonW = 132, 236, 24, 32, 60
+	}
+	totalClockW := 4*dw + 2*gap + colonW + 2*26
+	clockX := (w - totalClockW) / 2
+	clockY := padCenterY - dh/2 - 36
+
+	hour := now.Hour()
+	minute := now.Minute()
+	d0, d1 := hour/10, hour%10
+	d2, d3 := minute/10, minute%10
+
+	x := clockX
+	drawClockDigit(img, d0, x, clockY, dw, dh, stroke, rotate, 18)
+	x += dw + gap
+	drawClockDigit(img, d1, x, clockY, dw, dh, stroke, rotate, 18)
+	x += dw + 26
+	drawClockColon(img, x+colonW/2, clockY, dh, stroke, rotate, 45)
+	x += colonW + 26
+	drawClockDigit(img, d2, x, clockY, dw, dh, stroke, rotate, 18)
+	x += dw + gap
+	drawClockDigit(img, d3, x, clockY, dw, dh, stroke, rotate, 18)
+
+	// Clean date + weekday line underneath clock
+	weekdays := [...]string{"SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"}
+	dateStr := fmt.Sprintf("%04d-%02d-%02d   %s", now.Year(), int(now.Month()), now.Day(), weekdays[int(now.Weekday())])
+	drawCentered(img, dateStr, 0, w, clockY+dh+54, 4, rotate, 90)
+
+	// Quiet bottom gesture legend
+	drawCentered(img, "GRAB: APPS   3F: SPACES   KEYS: L(DRAG)/R   HOLD BOTH: EXIT", 0, w, barY-46, 2, rotate, 150)
+
+	// Exact bottom 110px shortcut bar
+	drawLine(img, 0, barY, w-1, barY, rotate, 120)
+	for _, bx := range []int{w / 4, w / 2, 3 * w / 4} {
+		drawLine(img, bx, barY, bx, h-1, rotate, 175)
+	}
+	labels := []string{"MISSION", "< SPACE", "SPACE >", "APPS"}
+	for i, label := range labels {
+		drawCentered(img, label, i*w/4, w/4, barY+44, 3, rotate, 40)
+	}
+
+	tmpPath := path + ".tmp"
+	f, err := os.Create(tmpPath)
+	if err != nil {
+		return err
+	}
+	if err := png.Encode(f, img); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return os.Rename(tmpPath, path)
+}
+
+func (d *Display) renderSync(full bool, now time.Time) {
+	if !d.enabled {
+		return
+	}
+	d.mu.Lock()
+	rotate, status, three, loc := d.rotate, d.status, d.three, d.loc
+	d.mu.Unlock()
+	if loc == nil {
+		loc = time.Local
+	}
+	if err := RenderUIImageAt(uiPNGPath, rotate, status, three, now.In(loc)); err != nil {
+		return
+	}
+	args := []string{"-q"}
+	if full {
+		args = append(args, "-c", "-f")
+	}
+	args = append(args, "-g", "file="+uiPNGPath)
+	d.run(args...)
+}
+
+func (d *Display) enqueue(req renderRequest) {
+	if !d.enabled {
+		return
+	}
+	d.mu.Lock()
+	if !d.started || d.stopped {
+		d.mu.Unlock()
+		return
+	}
+	ch := d.reqCh
+	d.mu.Unlock()
+	select {
+	case ch <- req:
+	default:
+		select {
+		case <-ch:
+		default:
+		}
+		select {
+		case ch <- req:
+		default:
+		}
+	}
+}
+
+func (d *Display) Start(rotate int) {
+	d.mu.Lock()
+	d.rotate = rotate
+	d.status = false
+	d.stopped = false
+	if d.enabled && !d.started {
+		d.reqCh = make(chan renderRequest, 1)
+		d.stopCh = make(chan struct{})
+		d.doneCh = make(chan struct{})
+		d.started = true
+		go d.worker()
+	}
+	d.mu.Unlock()
+	d.renderSync(true, time.Now())
+}
+
+func (d *Display) worker() {
+	defer close(d.doneCh)
+	for {
+		select {
+		case <-d.stopCh:
+			return
+		case req := <-d.reqCh:
+			d.renderSync(req.full, req.now)
+		}
+	}
+}
+
+func (d *Display) SetThreeMode(mode string) { d.mu.Lock(); d.three = mode; d.mu.Unlock() }
+
+func (d *Display) Status(connected bool) {
+	d.mu.Lock()
+	if d.status == connected {
+		d.mu.Unlock()
+		return
+	}
+	d.status = connected
+	d.mu.Unlock()
+	d.enqueue(renderRequest{full: false, now: time.Now()})
+}
+
+func (d *Display) RefreshClock(now time.Time) {
+	local := now.In(d.Location())
+	// Gentle flashless refresh each minute; full flash once an hour to clear ghosting.
+	d.enqueue(renderRequest{full: local.Minute() == 0, now: now})
+}
+
+func (d *Display) Stop() {
+	d.mu.Lock()
+	wasStarted := d.started && !d.stopped
+	d.stopped = true
+	stopCh := d.stopCh
+	doneCh := d.doneCh
+	d.mu.Unlock()
+	if wasStarted {
+		close(stopCh)
+		<-doneCh
+	}
+	if d.enabled {
+		d.run("-c", "-f")
+	}
+	_ = os.Remove(uiPNGPath)
+	_ = os.Remove(uiPNGPath + ".tmp")
+}

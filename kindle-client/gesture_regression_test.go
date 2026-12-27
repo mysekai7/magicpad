@@ -1,0 +1,169 @@
+package main
+
+import (
+	"math"
+	"testing"
+	"time"
+)
+
+func TestRotatedMoveUsesOrientedCoordinates(t *testing.T) {
+	for _, tc := range []struct {
+		rotate int
+		rawX   int
+		rawY   int
+	}{
+		{rotate: 90, rawX: 400, rawY: 400},
+		{rotate: 270, rawX: 400, rawY: 600},
+	} {
+		g, r, c := newTestEngine()
+		g.SetRotation(tc.rotate)
+		frame(g, 0, 1, tc.rawX, tc.rawY)
+		syncFrame(g)
+		c.Advance(50 * time.Millisecond)
+		deltaRawY := 40
+		if tc.rotate == 270 {
+			deltaRawY = -40
+		}
+		frame(g, 0, 1, tc.rawX, tc.rawY+deltaRawY)
+		syncFrame(g)
+		var got Message
+		found := false
+		for _, m := range r.m {
+			if m.Type == "move" {
+				got, found = m, true
+			}
+		}
+		if !found {
+			t.Fatalf("rotate=%d messages=%+v", tc.rotate, r.m)
+		}
+		if got.DX <= 0 || math.Abs(got.DY) > 0.001 {
+			t.Fatalf("rotate=%d got oriented delta (%v,%v), want (+x,0)", tc.rotate, got.DX, got.DY)
+		}
+	}
+}
+
+func TestStaggeredTwoFingerLandingStartsScrollNotPinch(t *testing.T) {
+	g, r, c := newTestEngine()
+	frame(g, 0, 1, 400, 400)
+	syncFrame(g)
+	c.Advance(15 * time.Millisecond)
+	frame(g, 1, 2, 500, 400)
+	syncFrame(g)
+	c.Advance(50 * time.Millisecond)
+	frame(g, 0, 1, 450, 400)
+	frame(g, 1, 2, 550, 400)
+	syncFrame(g)
+	seenStart, seenMove, seenPinch := false, false, false
+	for _, m := range r.m {
+		switch m.Type {
+		case "scrollStart":
+			seenStart = true
+		case "scrollMove":
+			seenMove = true
+		case "pinch":
+			seenPinch = true
+		}
+	}
+	if !seenStart || !seenMove || seenPinch {
+		t.Fatalf("messages=%+v, want scrollStart+scrollMove and no pinch", r.m)
+	}
+}
+
+func TestCooldownClearsBetweenScrollAndMove(t *testing.T) {
+	g, r, c := newTestEngine()
+	frame(g, 0, 1, 400, 400)
+	frame(g, 1, 2, 500, 400)
+	syncFrame(g)
+	c.Advance(60 * time.Millisecond)
+	frame(g, 0, 1, 450, 400)
+	frame(g, 1, 2, 550, 400)
+	syncFrame(g)
+	lift(g, 0)
+	lift(g, 1)
+	if g.cooldown {
+		t.Fatal("cooldown remained set after all fingers lifted")
+	}
+	before := len(r.m)
+	c.Advance(60 * time.Millisecond)
+	frame(g, 0, 3, 400, 400)
+	syncFrame(g)
+	c.Advance(50 * time.Millisecond)
+	frame(g, 0, 3, 420, 400)
+	syncFrame(g)
+	for _, m := range r.m[before:] {
+		if m.Type == "move" {
+			return
+		}
+	}
+	t.Fatalf("second gesture did not move: %+v", r.m[before:])
+}
+
+func TestPhysicalQuickTapHasOnlyDragPairAndFingerLiftKeepsDragHeld(t *testing.T) {
+	g, r, _ := newTestEngine()
+	g.ProcessKeyEvent(InputEvent{Type: EV_KEY, Code: KEY_PAGEUP, Value: 1})
+	if len(r.m) != 1 || r.m[0].Type != "dragStart" {
+		t.Fatalf("press messages=%+v", r.m)
+	}
+	g.ProcessKeyEvent(InputEvent{Type: EV_KEY, Code: KEY_PAGEUP, Value: 0})
+	if len(r.m) != 2 || r.m[1].Type != "dragEnd" {
+		t.Fatalf("quick tap messages=%+v", r.m)
+	}
+
+	r.m = nil
+	g.ProcessKeyEvent(InputEvent{Type: EV_KEY, Code: KEY_PAGEUP, Value: 1})
+	frame(g, 0, 4, 400, 400)
+	syncFrame(g)
+	c := g.now.(*fakeClock)
+	c.Advance(50 * time.Millisecond)
+	frame(g, 0, 4, 430, 400)
+	syncFrame(g)
+	lift(g, 0)
+	for _, m := range r.m {
+		if m.Type == "dragEnd" {
+			t.Fatalf("finger lift prematurely released physical drag: %+v", r.m)
+		}
+	}
+	g.ProcessKeyEvent(InputEvent{Type: EV_KEY, Code: KEY_PAGEUP, Value: 0})
+	if r.m[len(r.m)-1].Type != "dragEnd" {
+		t.Fatalf("button release messages=%+v", r.m)
+	}
+}
+
+func TestSynDroppedCancelsAndClearsSlots(t *testing.T) {
+	g, r, _ := newTestEngine()
+	frame(g, 0, 1, 400, 400)
+	syncFrame(g)
+	g.ProcessEvent(InputEvent{Type: EV_SYN, Code: SYN_DROPPED})
+	if len(g.slots) != 0 || g.active {
+		t.Fatalf("state after SYN_DROPPED: active=%v slots=%v", g.active, g.slots)
+	}
+	if len(r.m) != 1 || r.m[0].Type != "cancel" {
+		t.Fatalf("messages=%+v", r.m)
+	}
+}
+
+func TestMoveDTIsBoundedAfterLongHold(t *testing.T) {
+	g, r, c := newTestEngine()
+	frame(g, 0, 1, 400, 400)
+	syncFrame(g)
+	c.Advance(16 * time.Second)
+	frame(g, 0, 1, 420, 400)
+	syncFrame(g)
+	c.Advance(1 * time.Millisecond)
+	frame(g, 0, 1, 440, 400)
+	syncFrame(g)
+	moves := make([]Message, 0, 2)
+	for _, m := range r.m {
+		if m.Type == "move" {
+			moves = append(moves, m)
+		}
+	}
+	if len(moves) < 2 {
+		t.Fatalf("moves=%+v", r.m)
+	}
+	for _, m := range moves {
+		if m.DT < 0.004 || m.DT > 0.1 {
+			t.Fatalf("unbounded dt=%v in %+v", m.DT, moves)
+		}
+	}
+}

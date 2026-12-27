@@ -1,0 +1,388 @@
+import XCTest
+@testable import MagicPadCore
+
+private func json(_ object: [String: Any]) throws -> Data {
+    try JSONSerialization.data(withJSONObject: object)
+}
+
+private func maskedFrame(opcode: UInt8 = 1, payload: Data, fin: Bool = true, mask: [UInt8] = [1, 2, 3, 4]) -> Data {
+    var frame = Data([((fin ? 0x80 : 0) | opcode)])
+    if payload.count < 126 {
+        frame.append(0x80 | UInt8(payload.count))
+    } else if payload.count <= 65_535 {
+        frame.append(0x80 | 126)
+        frame.append(UInt8((payload.count >> 8) & 0xff))
+        frame.append(UInt8(payload.count & 0xff))
+    } else {
+        frame.append(0x80 | 127)
+        for shift in stride(from: 56, through: 0, by: -8) {
+            frame.append(UInt8((UInt64(payload.count) >> UInt64(shift)) & 0xff))
+        }
+    }
+    frame.append(contentsOf: mask)
+    frame.append(contentsOf: payload.enumerated().map { $0.element ^ mask[$0.offset % 4] })
+    return frame
+}
+
+final class ProtocolTests: XCTestCase {
+    func testAllValidMessageTypes() throws {
+        let messages: [[String: Any]] = [
+            ["type": "auth", "token": "abc"],
+            ["type": "ping", "ts": 1.5],
+            ["type": "move", "dx": 3.0, "dy": -2.0, "dt": 0.016],
+            ["type": "click", "button": "left", "count": 2],
+            ["type": "dragStart", "button": "right"],
+            ["type": "dragMove", "dx": 1.0, "dy": 2.0, "dt": 0.02],
+            ["type": "dragEnd"],
+            ["type": "scrollStart"],
+            ["type": "scrollMove", "dx": 1.0, "dy": -2.0],
+            ["type": "scrollEnd", "vx": 100.0, "vy": -50.0],
+            ["type": "pinch", "direction": "out"],
+            ["type": "gesture", "name": "missionControl"],
+            ["type": "text", "value": "你好"],
+            ["type": "key", "key": "a", "modifiers": ["cmd"]],
+            ["type": "settings", "sensitivity": 1.5, "naturalScroll": true, "scrollSpeed": 1.2],
+            ["type": "cancel"]
+        ]
+        for message in messages {
+            XCTAssertNoThrow(try ProtocolCodec.decode(json(["v": 1] .merging(message) { _, new in new })))
+        }
+    }
+
+    func testWrongVersionIsRejected() throws {
+        XCTAssertThrowsError(try ProtocolCodec.decode(json(["v": 2, "type": "cancel"]))) { error in
+            XCTAssertEqual(error as? ProtocolError, .wrongVersion)
+        }
+    }
+
+    func testNaNAndInfinityAreRejected() throws {
+        XCTAssertThrowsError(try ProtocolCodec.decode(Data(#"{"v":1,"type":"move","dx":NaN,"dy":0,"dt":1}"#.utf8)))
+        XCTAssertThrowsError(try ProtocolCodec.decode(Data(#"{"v":1,"type":"move","dx":1e999,"dy":0,"dt":1}"#.utf8)))
+    }
+
+    func testDeltaClamping() throws {
+        XCTAssertEqual(try ProtocolCodec.decode(json(["v": 1, "type": "move", "dx": 9000.0, "dy": -9000.0, "dt": 1])), .move(dx: 2000, dy: -2000, dt: 1))
+        XCTAssertEqual(try ProtocolCodec.decode(json(["v": 1, "type": "scrollEnd", "vx": 90000.0, "vy": -90000.0])), .scrollEnd(vx: 15000, vy: -15000))
+    }
+
+    func testTextLengthBoundary() throws {
+        XCTAssertNoThrow(try ProtocolCodec.decode(json(["v": 1, "type": "text", "value": String(repeating: "x", count: 512)])))
+        XCTAssertThrowsError(try ProtocolCodec.decode(json(["v": 1, "type": "text", "value": String(repeating: "x", count: 513)])))
+    }
+
+    func testInvalidKeyAndModifier() throws {
+        XCTAssertThrowsError(try ProtocolCodec.decode(json(["v": 1, "type": "key", "key": "not-a-key", "modifiers": []])))
+        XCTAssertThrowsError(try ProtocolCodec.decode(json(["v": 1, "type": "key", "key": "a", "modifiers": ["meta"]])))
+    }
+}
+
+final class WebSocketFramingTests: XCTestCase {
+    private func request(origin: String? = "http://127.0.0.1:8765", host: String = "127.0.0.1:8765", method: String = "GET") throws -> HTTPRequestHead {
+        var text = "\(method) /ws HTTP/1.1\r\nHost: \(host)\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+        if let origin { text += "Origin: \(origin)\r\n" }
+        return try HTTPParser.parse(Data((text + "\r\n").utf8))
+    }
+
+    func testValidHTTPUpgradeAndMaskedSingleFrame() throws {
+        let parsed = try request()
+        XCTAssertEqual(try WebSocketUpgrade.accept(for: parsed, allowedHosts: ["127.0.0.1"]), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+        var parser = WebSocketFrameParser()
+        XCTAssertEqual(parser.append(maskedFrame(payload: Data("hello".utf8))), [.text("hello")])
+    }
+
+    func testOversizedHTTPHeader() {
+        XCTAssertThrowsError(try HTTPParser.parse(Data(repeating: 65, count: HTTPParser.maxHeaderBytes + 1))) { error in
+            XCTAssertEqual(error as? HTTPParseError, .tooLarge)
+        }
+    }
+
+    func testNonGETIsMethodNotAllowed() {
+        XCTAssertThrowsError(try request(method: "POST")) { error in
+            XCTAssertEqual(error as? HTTPParseError, .methodNotAllowed)
+        }
+    }
+
+    func testOriginAllowlistRejectsForeignOrigin() throws {
+        XCTAssertThrowsError(try WebSocketUpgrade.accept(for: request(origin: "http://evil.example:8765"), allowedHosts: ["127.0.0.1"])) { error in
+            XCTAssertEqual(error as? UpgradeError, .forbidden)
+        }
+    }
+
+    func testOriginRejectsWrongPort() throws {
+        XCTAssertThrowsError(try WebSocketUpgrade.accept(for: request(origin: "http://127.0.0.1:9999"), allowedHosts: ["127.0.0.1"])) { error in
+            XCTAssertEqual(error as? UpgradeError, .forbidden)
+        }
+    }
+
+    func testOriginAllowsExactLocalHostAndPort() throws {
+        XCTAssertNoThrow(try WebSocketUpgrade.accept(for: request(origin: "http://localhost", host: "localhost"), allowedHosts: ["localhost"], expectedPort: 80))
+    }
+
+    func testMultipleCoalescedFramesRegression() {
+        var parser = WebSocketFrameParser()
+        let chunk = maskedFrame(payload: Data("one".utf8)) + maskedFrame(payload: Data("two".utf8))
+        XCTAssertEqual(parser.append(chunk), [.text("one"), .text("two")])
+    }
+
+    func testFragmentedContinuationFrames() {
+        var parser = WebSocketFrameParser()
+        let first = maskedFrame(payload: Data("hel".utf8), fin: false)
+        let second = maskedFrame(opcode: 0, payload: Data("lo".utf8))
+        XCTAssertEqual(parser.append(first + second), [.text("hello")])
+    }
+
+    func testEncoderPayloadOver255RoundTrips() {
+        let payload = Data(repeating: 65, count: 300)
+        let encoded = WebSocketEncoder.text(String(decoding: payload, as: UTF8.self))
+        XCTAssertEqual(encoded[0], 0x81)
+        XCTAssertEqual(encoded[1], 126)
+        XCTAssertEqual(encoded[2], 1)
+        XCTAssertEqual(encoded[3], 44)
+        var parser = WebSocketFrameParser()
+        XCTAssertEqual(parser.append(maskedFrame(payload: payload)), [.text(String(repeating: "A", count: 300))])
+    }
+
+    func testUnmaskedFrameIsProtocolError() {
+        var parser = WebSocketFrameParser()
+        XCTAssertEqual(parser.append(Data([0x81, 1, 65])), [.protocolError(1002)])
+    }
+
+    func testOversizedPayloadIs1009() {
+        var parser = WebSocketFrameParser()
+        var frame = Data([0x81, 0xff])
+        let length = UInt64(16_385)
+        for shift in stride(from: 56, through: 0, by: -8) {
+            frame.append(UInt8((length >> UInt64(shift)) & 0xff))
+        }
+        XCTAssertEqual(parser.append(frame), [.messageTooBig])
+    }
+
+    func testInvalidUTF8Is1007() {
+        var parser = WebSocketFrameParser()
+        XCTAssertEqual(parser.append(maskedFrame(payload: Data([0xff]))), [.invalidUTF8])
+    }
+
+    func testOneByteClosePayloadIs1002() {
+        var parser = WebSocketFrameParser()
+        XCTAssertEqual(parser.append(maskedFrame(opcode: 8, payload: Data([1]))), [.protocolError(1002)])
+    }
+
+    func testPingPongAndCloseControlFrames() {
+        var parser = WebSocketFrameParser()
+        let ping = maskedFrame(opcode: 9, payload: Data("p".utf8))
+        let pong = maskedFrame(opcode: 10, payload: Data("q".utf8))
+        let close = maskedFrame(opcode: 8, payload: Data([0x03, 0xe8]))
+        XCTAssertEqual(parser.append(ping + pong + close), [.ping(Data("p".utf8)), .pong(Data("q".utf8)), .close(Data([0x03, 0xe8]))])
+    }
+}
+
+final class DisplayGeometryTests: XCTestCase {
+    func testLShapedAndOffsetGapsClampToNearestDisplay() {
+        let left = CGRect(x: -300, y: 0, width: 300, height: 200)
+        let upper = CGRect(x: 0, y: 100, width: 300, height: 200)
+        XCTAssertEqual(DisplayGeometry.clampToDisplays(CGPoint(x: -20, y: 250), displays: [left, upper]), CGPoint(x: 0, y: 250))
+        XCTAssertEqual(DisplayGeometry.clampToDisplays(CGPoint(x: 150, y: 50), displays: [left, upper]), CGPoint(x: 150, y: 100))
+    }
+
+    func testInteriorPointIsUnchanged() {
+        let display = CGRect(x: 10, y: 20, width: 100, height: 80)
+        let point = CGPoint(x: 50, y: 60)
+        XCTAssertEqual(DisplayGeometry.clampToDisplays(point, displays: [display]), point)
+    }
+
+    func testAccelerationCurveIsMonotonic() {
+        var previous = 0.0
+        for speed in stride(from: 1.0, through: 2200.0, by: 25.0) {
+            var physics = PointerPhysics()
+            let output = physics.apply(dx: speed, dy: 0, dt: 1, sensitivity: 1.3).x
+            XCTAssertGreaterThanOrEqual(output, previous)
+            previous = output
+        }
+    }
+
+    func testSubpixelRemainderAccumulationAndReset() {
+        var physics = PointerPhysics()
+        var total = 0.0
+        for _ in 0..<5 { total += physics.apply(dx: 0.4, dy: 0, dt: 1, sensitivity: 1.3).x }
+        XCTAssertGreaterThan(total, 0)
+        physics.reset()
+        XCTAssertEqual(physics.apply(dx: 0, dy: 0, dt: 1).x, 0)
+    }
+}
+
+final class SessionLeaseTests: XCTestCase {
+    final class MockInput: InputInjecting, @unchecked Sendable {
+        private let lock = NSLock()
+        var accessibility = true
+        var releases = 0
+        func isAccessibilityGranted(prompt: Bool) -> Bool { lock.withLock { accessibility } }
+        func move(dx: Double, dy: Double, dt: Double) {}
+        func click(button: MouseButton, count: Int) {}
+        func dragStart(button: MouseButton?) {}
+        func dragMove(dx: Double, dy: Double, dt: Double) {}
+        func dragEnd() {}
+        func scrollStart() {}
+        func scrollMove(dx: Double, dy: Double) {}
+        func scrollEnd(vx: Double, vy: Double) {}
+        func pinch(direction: PinchDirection) {}
+        func gesture(_ name: GestureName) {}
+        func text(_ value: String) {}
+        func key(name: String, modifiers: [KeyModifier]) {}
+        func updateSettings(sensitivity: Double?, naturalScroll: Bool?, scrollSpeed: Double?) {}
+        func releaseAll() { lock.withLock { releases += 1 } }
+        func releaseCount() -> Int { lock.withLock { releases } }
+        func setAccessibility(_ value: Bool) { lock.withLock { accessibility = value } }
+    }
+
+    final class Client: SessionController.Client, @unchecked Sendable {
+        private let lock = NSLock()
+        private(set) var messages = [ServerMessage]()
+        private(set) var closed = false
+        func send(_ message: ServerMessage) { lock.withLock { messages.append(message) } }
+        func close() { lock.withLock { closed = true } }
+        func contains(_ predicate: (ServerMessage) -> Bool) -> Bool { lock.withLock { messages.contains(where: predicate) } }
+        func isClosed() -> Bool { lock.withLock { closed } }
+    }
+
+    private func waitForSession() { usleep(80_000) }
+
+    func testAuthSuccessAndFailure() {
+        let input = MockInput()
+        let session = SessionController(token: "abc", input: input)
+        let good = Client()
+        let bad = Client()
+        session.receive(good, message: .auth(token: "abc"))
+        session.receive(bad, message: .auth(token: "wrong"))
+        waitForSession()
+        XCTAssertTrue(good.contains { if case .authOk = $0 { return true }; return false })
+        XCTAssertTrue(bad.contains { if case .authError = $0 { return true }; return false })
+        XCTAssertTrue(bad.isClosed())
+    }
+
+    func testSingleControllerTakeoverReplacesPreviousHolder() {
+        let input = MockInput()
+        let session = SessionController(token: "abc", input: input)
+        let first = Client()
+        let second = Client()
+        session.receive(first, message: .auth(token: "abc"))
+        session.receive(second, message: .auth(token: "abc"))
+        waitForSession()
+        XCTAssertTrue(first.contains { if case .replaced = $0 { return true }; return false })
+        XCTAssertTrue(first.isClosed())
+    }
+
+    func testDisconnectAndCancelReleaseAll() {
+        let input = MockInput()
+        let session = SessionController(token: "abc", input: input)
+        let client = Client()
+        session.receive(client, message: .auth(token: "abc"))
+        session.receive(client, message: .cancel)
+        session.disconnect(client)
+        waitForSession()
+        XCTAssertGreaterThanOrEqual(input.releaseCount(), 2)
+    }
+
+    func testAccessibilityRevocationAndRestorationNotifyClient() {
+        let input = MockInput()
+        let session = SessionController(token: "abc", input: input)
+        let client = Client()
+        session.receive(client, message: .auth(token: "abc"))
+        waitForSession()
+        input.setAccessibility(false)
+        session.heartbeat()
+        waitForSession()
+        XCTAssertTrue(client.contains { if case .status(false, _) = $0 { return true }; return false })
+        input.setAccessibility(true)
+        session.heartbeat()
+        waitForSession()
+        XCTAssertTrue(client.contains { if case .status(true, nil) = $0 { return true }; return false })
+    }
+
+    func testHeartbeatDeadPeerReleasesAndClosesClient() {
+        let input = MockInput()
+        var now = Date(timeIntervalSince1970: 100)
+        let session = SessionController(token: "abc", input: input, now: { now })
+        let client = Client()
+        session.receive(client, message: .auth(token: "abc"))
+        waitForSession()
+        now = Date(timeIntervalSince1970: 113)
+        session.heartbeat()
+        waitForSession()
+        XCTAssertTrue(client.isClosed())
+        XCTAssertGreaterThanOrEqual(input.releaseCount(), 1)
+    }
+}
+
+final class QRCodeTests: XCTestCase {
+    func testRendersMultilineUnicodeBlocksWithQuietZoneAndUprightFinderPatterns() {
+        let output = try? XCTUnwrap(TerminalQRCode.render("http://localhost:8765/#token=test"))
+        guard let output else { return XCTFail("QR output was nil") }
+        let lines = output.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        XCTAssertGreaterThan(lines.count, 10)
+        XCTAssertTrue(lines.allSatisfy { !$0.isEmpty })
+        XCTAssertTrue(lines[0].allSatisfy { $0 == "█" })
+        XCTAssertTrue(output.contains(" "))
+        XCTAssertTrue(output.contains("▀") || output.contains("▄"))
+
+        // Reconstruct pixel grid from half-block characters (true = dark module, false = light module)
+        var rows = [[Bool]]()
+        for line in lines {
+            var top = [Bool]()
+            var bottom = [Bool]()
+            for ch in line {
+                switch ch {
+                case "█": top.append(false); bottom.append(false)
+                case "▀": top.append(false); bottom.append(true)
+                case "▄": top.append(true); bottom.append(false)
+                default:  top.append(true); bottom.append(true)
+                }
+            }
+            rows.append(top)
+            rows.append(bottom)
+        }
+        // Find exact bounding box of dark QR modules (CIFilter includes its own quiet zone plus our border)
+        var minR = Int.max, maxR = -1, minC = Int.max, maxC = -1
+        for r in 0..<rows.count {
+            for c in 0..<rows[r].count where rows[r][c] {
+                minR = min(minR, r); maxR = max(maxR, r)
+                minC = min(minC, c); maxC = max(maxC, c)
+            }
+        }
+        let qrSize = maxC - minC + 1
+        XCTAssertEqual(maxR - minR + 1, qrSize, "QR module area should be square")
+        XCTAssertGreaterThanOrEqual(minR, 2, "Top quiet zone should be >= 2 modules")
+        XCTAssertGreaterThanOrEqual(minC, 2, "Left quiet zone should be >= 2 modules")
+
+        func isFinderSquare(topRow: Int, leftCol: Int) -> Bool {
+            for r in 0..<7 {
+                for c in 0..<7 {
+                    let isBorder = r == 0 || r == 6 || c == 0 || c == 6
+                    let isCenter = (2...4).contains(r) && (2...4).contains(c)
+                    let expectedDark = isBorder || isCenter
+                    if rows[topRow + r][leftCol + c] != expectedDark { return false }
+                }
+            }
+            return true
+        }
+        XCTAssertTrue(isFinderSquare(topRow: minR, leftCol: minC), "Top-left finder pattern missing")
+        XCTAssertTrue(isFinderSquare(topRow: minR, leftCol: maxC - 6), "Top-right finder pattern missing")
+        XCTAssertTrue(isFinderSquare(topRow: maxR - 6, leftCol: minC), "Bottom-left finder pattern missing")
+        XCTAssertFalse(isFinderSquare(topRow: maxR - 6, leftCol: maxC - 6), "QR appears flipped — bottom-right should not have finder pattern")
+    }
+}
+
+final class ConfigTests: XCTestCase {
+    func testCLIFlagParsing() throws {
+        let config = try MagicPadConfig(arguments: ["--port", "9000", "--host", "127.0.0.1", "--rotate-token", "--no-qr"])
+        XCTAssertEqual(config.port, 9000)
+        XCTAssertEqual(config.host, "127.0.0.1")
+        XCTAssertTrue(config.rotateToken)
+        XCTAssertTrue(config.noQR)
+    }
+
+    func testConstantTimeEquals() {
+        XCTAssertTrue(TokenStore.constantTimeEquals("abcdef", "abcdef"))
+        XCTAssertFalse(TokenStore.constantTimeEquals("abcdef", "abcdeg"))
+        XCTAssertFalse(TokenStore.constantTimeEquals("abcdef", "abc"))
+    }
+}

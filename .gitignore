@@ -1,0 +1,16 @@
+# Swift / Xcode
+.build/
+.swiftpm/
+*.xcodeproj
+*.xcworkspace
+Package.resolved
+
+# Go / Kindle cross-build & local staging
+kindle-client/build/
+kindle-staging/
+
+# macOS / editors / logs / secrets
+.DS_Store
+*.log
+*.tmp
+token
