@@ -86,7 +86,7 @@ If your Kindle is dedicated to being a trackpad:
 
 | Flag | Default | Description |
 | :--- | :--- | :--- |
-| `--host` | `192.168.15.201` | Mac MagicPad server IP |
+| `--host` | `192.168.15.201` | Mac server IP or comma-separated failover list (e.g. `192.168.15.201:8765,192.168.0.10:8765` for USB-first + Wi-Fi fallback with automatic USB reclaim) |
 | `--port` | `8765` | Mac MagicPad server port |
 | `--token` / `--token-file` | `/mnt/us/extensions/magicpad/token` | Auth token matching `~/.config/magicpad/token` on Mac |
 | `--rotate` | `90` | Screen orientation (`0`: portrait keys right, `90`: landscape keys top, `180`: portrait keys left, `270`: landscape keys bottom) |

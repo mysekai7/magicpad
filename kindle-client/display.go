@@ -55,18 +55,19 @@ type renderRequest struct {
 }
 
 type Display struct {
-	enabled  bool
-	mu       sync.Mutex
-	path     string
-	rotate   int
-	three    string
-	status   bool
-	loc      *time.Location
-	reqCh    chan renderRequest
-	stopCh   chan struct{}
-	doneCh   chan struct{}
-	started  bool
-	stopped  bool
+	enabled   bool
+	mu        sync.Mutex
+	path      string
+	rotate    int
+	three     string
+	status    bool
+	linkLabel string
+	loc       *time.Location
+	reqCh     chan renderRequest
+	stopCh    chan struct{}
+	doneCh    chan struct{}
+	started   bool
+	stopped   bool
 }
 
 func NewDisplay(enabled bool) *Display {
@@ -247,6 +248,10 @@ func RenderUIImage(path string, rotate int, connected bool, threeMode string) er
 // RenderUIImageAt renders a raw 1264x1680 grayscale PNG with a centered
 // minimalist desk clock and pixel-aligned bottom shortcut bar.
 func RenderUIImageAt(path string, rotate int, connected bool, threeMode string, now time.Time) error {
+	return renderUIImageWithLink(path, rotate, connected, "", threeMode, now)
+}
+
+func renderUIImageWithLink(path string, rotate int, connected bool, linkLabel string, threeMode string, now time.Time) error {
 	img := image.NewGray(image.Rect(0, 0, RawWidth, RawHeight))
 	for i := range img.Pix {
 		img.Pix[i] = 255
@@ -267,7 +272,11 @@ func RenderUIImageAt(path string, rotate int, connected bool, threeMode string, 
 	status := "RECONNECTING"
 	statusColor := uint8(140)
 	if connected {
-		status = "CONNECTED"
+		if linkLabel != "" {
+			status = linkLabel + " CONNECTED"
+		} else {
+			status = "CONNECTED"
+		}
 		statusColor = 80
 	}
 	mode := "SWIPE"
@@ -346,12 +355,12 @@ func (d *Display) renderSync(full bool, now time.Time) {
 		return
 	}
 	d.mu.Lock()
-	rotate, status, three, loc := d.rotate, d.status, d.three, d.loc
+	rotate, status, linkLabel, three, loc := d.rotate, d.status, d.linkLabel, d.three, d.loc
 	d.mu.Unlock()
 	if loc == nil {
 		loc = time.Local
 	}
-	if err := RenderUIImageAt(uiPNGPath, rotate, status, three, now.In(loc)); err != nil {
+	if err := renderUIImageWithLink(uiPNGPath, rotate, status, linkLabel, three, now.In(loc)); err != nil {
 		return
 	}
 	args := []string{"-q"}
@@ -418,12 +427,17 @@ func (d *Display) worker() {
 func (d *Display) SetThreeMode(mode string) { d.mu.Lock(); d.three = mode; d.mu.Unlock() }
 
 func (d *Display) Status(connected bool) {
+	d.LinkStatus(connected, "")
+}
+
+func (d *Display) LinkStatus(connected bool, label string) {
 	d.mu.Lock()
-	if d.status == connected {
+	if d.status == connected && d.linkLabel == label {
 		d.mu.Unlock()
 		return
 	}
 	d.status = connected
+	d.linkLabel = label
 	d.mu.Unlock()
 	d.enqueue(renderRequest{full: false, now: time.Now()})
 }

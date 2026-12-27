@@ -4,6 +4,7 @@ set -eu
 REPO_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 KINDLE_IP="${KINDLE_IP:-192.168.15.244}"
 MAC_IP="${MAC_IP:-192.168.15.201}"
+WIFI_IP="${WIFI_IP-$(ipconfig getifaddr en0 2>/dev/null || true)}"
 PORT="${PORT:-8765}"
 ROTATE="${ROTATE:-90}"
 THREE="${THREE:-swipe}"
@@ -49,7 +50,12 @@ scp $SSH_ARGS "$TOKEN_FILE" "root@$KINDLE_IP:/mnt/us/extensions/magicpad/token"
 
 # shellcheck disable=SC2086
 ssh $SSH_ARGS "root@$KINDLE_IP" "
-  printf '%s:%s\n' '$MAC_IP' '$PORT' > /mnt/us/extensions/magicpad/config
+  {
+    printf '%s:%s\n' '$MAC_IP' '$PORT'
+    if [ -n '$WIFI_IP' ] && [ '$WIFI_IP' != '$MAC_IP' ]; then
+      printf '%s:%s\n' '$WIFI_IP' '$PORT'
+    fi
+  } > /mnt/us/extensions/magicpad/config
   chmod +x /mnt/us/extensions/magicpad/bin/magicpad-kindle \
            /mnt/us/extensions/magicpad/bin/start.sh \
            /mnt/us/extensions/magicpad/bin/stop.sh \

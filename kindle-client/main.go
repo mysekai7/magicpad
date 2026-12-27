@@ -59,7 +59,7 @@ func main() {
 	if *debugStats {
 		stats = NewStatsTracker(os.Stderr)
 	}
-	ws.SetStatusCallback(display.Status)
+	ws.SetLinkCallback(display.LinkStatus)
 	eng := NewGestureEngine(messageSender{ws})
 	eng.SetRotation(*rotate)
 	eng.SetScale(*scale)

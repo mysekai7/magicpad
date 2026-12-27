@@ -25,8 +25,8 @@ On Kindle Oasis 2, MagicPad also transforms the matte 300 PPI e-ink screen into 
   - Connects over wired USBNetwork (`192.168.15.244` → `192.168.15.201:8765`) for ~1.5 ms latency and continuous charging.
 - **Native macOS menu bar status app**:
   - Clean `NSStatusItem` icon in the top menu bar (no Dock clutter) showing live connection state (`Connected` / `Waiting`), Accessibility permission status with 1-click System Settings shortcut, Kindle USB interface status, and 1-click `Copy Phone Pairing URL`.
-- **Resilient auto-reconnect & IP stability**:
-  - Kindle connects over a dedicated USB point-to-point subnet (`192.168.15.244` ↔ `192.168.15.201`) completely unaffected by Wi-Fi IP changes, with read/write deadlines and automatic reconnect within ~1–3 seconds after USB replug or Mac reboot.
+- **Dual-mode USB + Wi-Fi auto-failover**:
+  - Kindle prioritizes the dedicated ~1.5 ms USB link (`192.168.15.201:8765`), automatically fails over to Wi-Fi when unplugged so you can use it wirelessly, and seamlessly reclaims USB as soon as you plug the cable back in (status badge shows `USB CONNECTED` vs `WIFI CONNECTED`).
   - Phone Wi-Fi clients also support macOS `.local` mDNS hostnames so bookmarks survive router DHCP changes.
 - **Safety & session hygiene**:
   - Single-controller lease arbitration with automatic `releaseAll()` fail-safe on disconnect, takeover, dead-peer timeout, Accessibility revocation, or `SIGINT`/`SIGTERM`.

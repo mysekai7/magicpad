@@ -12,44 +12,114 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
 
 const maxWSMessageSize = 16 * 1024
 
+type Target struct {
+	Host  string
+	Port  int
+	Label string
+}
+
+func (t Target) Addr() string { return fmt.Sprintf("%s:%d", t.Host, t.Port) }
+
+func ParseTargets(spec string, defaultPort int) []Target {
+	if defaultPort <= 0 {
+		defaultPort = 8765
+	}
+	var out []Target
+	seen := make(map[string]bool)
+	for _, raw := range strings.Split(spec, ",") {
+		part := strings.TrimSpace(raw)
+		if part == "" {
+			continue
+		}
+		host := part
+		port := defaultPort
+		if h, pStr, err := net.SplitHostPort(part); err == nil {
+			host = h
+			if p, err := strconv.Atoi(pStr); err == nil && p > 0 && p <= 65535 {
+				port = p
+			}
+		}
+		key := fmt.Sprintf("%s:%d", host, port)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		label := "WIFI"
+		if strings.HasPrefix(host, "192.168.15.") {
+			label = "USB"
+		}
+		out = append(out, Target{Host: host, Port: port, Label: label})
+	}
+	if len(out) == 0 {
+		out = append(out, Target{Host: "192.168.15.201", Port: defaultPort, Label: "USB"})
+	}
+	return out
+}
+
 type WSClient struct {
-	host     string
-	port     int
-	token    string
-	conn     net.Conn
-	reader   *bufio.Reader
-	mu       sync.Mutex
-	closed   bool
-	status   func(bool)
-	senderMu sync.Mutex
+	targets    []Target
+	activeIdx  int
+	token      string
+	conn       net.Conn
+	reader     *bufio.Reader
+	mu         sync.Mutex
+	closed     bool
+	status     func(bool)
+	linkStatus func(bool, string)
+	senderMu   sync.Mutex
 }
 
 func NewWSClient(host string, port int, token string) *WSClient {
-	return &WSClient{host: host, port: port, token: token}
+	return &WSClient{targets: ParseTargets(host, port), token: token}
 }
-func (c *WSClient) SetStatusCallback(f func(bool)) { c.status = f }
-func (c *WSClient) addr() string                   { return fmt.Sprintf("%s:%d", c.host, c.port) }
+func (c *WSClient) SetStatusCallback(f func(bool))          { c.status = f }
+func (c *WSClient) SetLinkCallback(f func(bool, string))    { c.linkStatus = f }
+func (c *WSClient) ActiveTarget() Target {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.activeIdx >= 0 && c.activeIdx < len(c.targets) {
+		return c.targets[c.activeIdx]
+	}
+	return c.targets[0]
+}
 func (c *WSClient) Connect() error {
-	conn, err := net.DialTimeout("tcp", c.addr(), 5*time.Second)
+	var lastErr error
+	for idx, target := range c.targets {
+		if err := c.connectTarget(idx, target); err == nil {
+			return nil
+		} else {
+			lastErr = err
+		}
+	}
+	if lastErr == nil {
+		return errors.New("no websocket targets configured")
+	}
+	return lastErr
+}
+func (c *WSClient) connectTarget(idx int, target Target) error {
+	conn, err := net.DialTimeout("tcp", target.Addr(), 1500*time.Millisecond)
 	if err != nil {
 		return err
 	}
 	if tc, ok := conn.(*net.TCPConn); ok {
 		_ = tc.SetNoDelay(true)
 	}
+	_ = conn.SetDeadline(time.Now().Add(4 * time.Second))
 	keyb := make([]byte, 16)
 	if _, err = rand.Read(keyb); err != nil {
 		conn.Close()
 		return err
 	}
 	key := base64.StdEncoding.EncodeToString(keyb)
-	req := fmt.Sprintf("GET /ws HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: %s\r\n\r\n", c.addr(), key)
+	req := fmt.Sprintf("GET /ws HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: %s\r\n\r\n", target.Addr(), key)
 	if _, err = io.WriteString(conn, req); err != nil {
 		conn.Close()
 		return err
@@ -72,6 +142,7 @@ func (c *WSClient) Connect() error {
 	c.mu.Lock()
 	c.conn = conn
 	c.reader = br
+	c.activeIdx = idx
 	c.closed = false
 	c.mu.Unlock()
 	if err = c.sendJSON(map[string]any{"v": 1, "type": "auth", "token": c.token}); err != nil {
@@ -106,6 +177,7 @@ func (c *WSClient) Connect() error {
 		c.Close()
 		return fmt.Errorf("expected authOk, got %s", auth.Type)
 	}
+	_ = conn.SetDeadline(time.Time{})
 	return nil
 }
 func (c *WSClient) Close() {
@@ -345,6 +417,28 @@ func (c *WSClient) Heartbeat(stop <-chan struct{}) {
 		}
 	}
 }
+func (c *WSClient) probePrimary(stop <-chan struct{}) {
+	if len(c.targets) < 2 {
+		return
+	}
+	primary := c.targets[0]
+	t := time.NewTicker(8 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-t.C:
+			conn, err := net.DialTimeout("tcp", primary.Addr(), 500*time.Millisecond)
+			if err == nil {
+				_ = conn.Close()
+				// Primary (USB) is back; drop fallback link to switch back immediately.
+				c.Close()
+				return
+			}
+		}
+	}
+}
 func (c *WSClient) Run(stop <-chan struct{}) error {
 	backoff := 500 * time.Millisecond
 	for {
@@ -360,20 +454,36 @@ func (c *WSClient) Run(stop <-chan struct{}) error {
 			}
 		}
 		backoff = 500 * time.Millisecond
+		active := c.ActiveTarget()
 		if c.status != nil {
 			c.status(true)
 		}
+		if c.linkStatus != nil {
+			c.linkStatus(true, active.Label)
+		}
 		hb := make(chan struct{})
 		go c.Heartbeat(hb)
+		c.mu.Lock()
+		isFallback := c.activeIdx > 0
+		c.mu.Unlock()
+		if isFallback {
+			go c.probePrimary(hb)
+		}
 		err := c.ReadLoop()
 		close(hb)
 		c.Close()
 		if c.status != nil {
 			c.status(false)
 		}
+		if c.linkStatus != nil {
+			c.linkStatus(false, "")
+		}
 		pause := backoff
 		if err != nil && len(err.Error()) >= len("replaced") && err.Error()[:len("replaced")] == "replaced" {
 			pause = 5 * time.Second
+		} else if isFallback {
+			// Fast switch-over when reclaiming USB primary.
+			pause = 150 * time.Millisecond
 		}
 		select {
 		case <-stop:

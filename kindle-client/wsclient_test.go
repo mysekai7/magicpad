@@ -102,3 +102,56 @@ func TestHeartbeatDoesNotPanic(t *testing.T) {
 		t.Fatal("heartbeat did not stop")
 	}
 }
+
+func TestParseTargetsAndLabels(t *testing.T) {
+	targets := ParseTargets("192.168.15.201:8765, 192.168.0.10, 192.168.15.201:8765", 8765)
+	if len(targets) != 2 {
+		t.Fatalf("got %+v, want 2 unique targets", targets)
+	}
+	if targets[0].Label != "USB" || targets[0].Addr() != "192.168.15.201:8765" {
+		t.Fatalf("unexpected primary target: %+v", targets[0])
+	}
+	if targets[1].Label != "WIFI" || targets[1].Addr() != "192.168.0.10:8765" {
+		t.Fatalf("unexpected secondary target: %+v", targets[1])
+	}
+}
+
+func TestWSClientFallsBackToSecondaryTarget(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		key := r.Header.Get("Sec-WebSocket-Key")
+		h := sha1.Sum([]byte(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			t.Fatal("no hijack")
+		}
+		conn, brw, e := hj.Hijack()
+		if e != nil {
+			t.Fatal(e)
+		}
+		fmt.Fprintf(brw, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n", base64.StdEncoding.EncodeToString(h[:]))
+		brw.Flush()
+		_, _, _ = readWSFrame(brw.Reader)
+		serverFrame(brw, 1, []byte(`{"v":1,"type":"authOk","accessibilityGranted":true,"hostName":"test"}`))
+		brw.Flush()
+		conn.Close()
+	}))
+	defer srv.Close()
+
+	// Allocate an immediately closed port as unreachable primary target
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadAddr := ln.Addr().String()
+	ln.Close()
+
+	liveAddr := strings.TrimPrefix(srv.URL, "http://")
+	c := NewWSClient(deadAddr+","+liveAddr, 8765, "secret")
+	if err := c.Connect(); err != nil {
+		t.Fatalf("expected fallback connect to succeed: %v", err)
+	}
+	if got := c.ActiveTarget().Addr(); got != liveAddr {
+		t.Fatalf("active=%s, want %s", got, liveAddr)
+	}
+	c.Close()
+}

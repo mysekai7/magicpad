@@ -19,21 +19,25 @@ if [ -f "$PID" ]; then
   fi
   rm -f "$PID"
 fi
-HOST=192.168.15.201
+HOSTS=""
 PORT=8765
 DEBUG=""
 if [ -f /mnt/us/extensions/magicpad/config ]; then
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
-      *:*) HOST=${line%:*}; PORT=${line##*:};;
+      ""|\#*) ;;
       DEBUG=1) DEBUG=1;;
+      *:*)
+        if [ -z "$HOSTS" ]; then HOSTS="$line"; else HOSTS="$HOSTS,$line"; fi
+        ;;
     esac
   done < /mnt/us/extensions/magicpad/config
 fi
+[ -z "$HOSTS" ] && HOSTS="192.168.15.201:$PORT"
 TOKEN=/mnt/us/extensions/magicpad/token
 ROTATE=${1:-90}
 THREE=${2:-swipe}
-set -- "$ROOT/bin/magicpad-kindle" --host "$HOST" --port "$PORT" --token-file "$TOKEN" --rotate "$ROTATE" --three "$THREE"
+set -- "$ROOT/bin/magicpad-kindle" --host "$HOSTS" --port "$PORT" --token-file "$TOKEN" --rotate "$ROTATE" --three "$THREE"
 [ "$DEBUG" = 1 ] && set -- "$@" --debug-stats
 nohup "$@" >>"$LOG" 2>&1 &
 echo $! >"$PID"
