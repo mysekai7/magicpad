@@ -22,11 +22,14 @@ fi
 HOSTS=""
 PORT=8765
 DEBUG=""
+DOUBLE_TAP_DRAG=1
 if [ -f /mnt/us/extensions/magicpad/config ]; then
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
       ""|\#*) ;;
       DEBUG=1) DEBUG=1;;
+      DOUBLE_TAP_DRAG=0) DOUBLE_TAP_DRAG=0;;
+      DOUBLE_TAP_DRAG=1) DOUBLE_TAP_DRAG=1;;
       *:*)
         if [ -z "$HOSTS" ]; then HOSTS="$line"; else HOSTS="$HOSTS,$line"; fi
         ;;
@@ -38,6 +41,7 @@ TOKEN=/mnt/us/extensions/magicpad/token
 ROTATE=${1:-90}
 THREE=${2:-swipe}
 set -- "$ROOT/bin/magicpad-kindle" --host "$HOSTS" --port "$PORT" --token-file "$TOKEN" --rotate "$ROTATE" --three "$THREE"
+[ "$DOUBLE_TAP_DRAG" = 1 ] && set -- "$@" --double-tap-drag
 [ "$DEBUG" = 1 ] && set -- "$@" --debug-stats
 nohup "$@" >>"$LOG" 2>&1 &
 echo $! >"$PID"

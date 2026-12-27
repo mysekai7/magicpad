@@ -214,3 +214,56 @@ func TestTapThenMoveDoesNotTriggerAccidentalDrag(t *testing.T) {
 		t.Fatalf("expected move after tap, got %+v", r.m)
 	}
 }
+
+func TestDoubleTapAndHoldSameSpotDragsWithoutStrayMove(t *testing.T) {
+	g, r, c := newTestEngine()
+	g.SetDoubleTapDrag(true)
+	// Tap 1 at (400, 400)
+	frame(g, 0, 1, 400, 400)
+	syncFrame(g)
+	c.Advance(60 * time.Millisecond)
+	lift(g, 0)
+	// 150ms later, land at nearly the same spot (408, 404) and slide >= 10px
+	r.m = nil
+	c.Advance(150 * time.Millisecond)
+	frame(g, 0, 2, 408, 404)
+	syncFrame(g)
+	c.Advance(30 * time.Millisecond)
+	frame(g, 0, 2, 422, 404)
+	syncFrame(g)
+	lift(g, 0)
+	if len(r.m) != 3 || r.m[0].Type != "dragStart" || r.m[1].Type != "dragMove" || r.m[2].Type != "dragEnd" {
+		t.Fatalf("expected dragStart->dragMove->dragEnd with no stray move, got %+v", r.m)
+	}
+}
+
+func TestDoubleTapAndHoldElsewhereMovesInsteadOfDragging(t *testing.T) {
+	g, r, c := newTestEngine()
+	g.SetDoubleTapDrag(true)
+	// Tap 1 at (400, 400)
+	frame(g, 0, 1, 400, 400)
+	syncFrame(g)
+	c.Advance(60 * time.Millisecond)
+	lift(g, 0)
+	// 150ms later, land 120px away at (520, 400) and slide -> must move, never drag
+	r.m = nil
+	c.Advance(150 * time.Millisecond)
+	frame(g, 0, 2, 520, 400)
+	syncFrame(g)
+	c.Advance(30 * time.Millisecond)
+	frame(g, 0, 2, 580, 400)
+	syncFrame(g)
+	lift(g, 0)
+	sawMove := false
+	for _, m := range r.m {
+		if m.Type == "dragStart" || m.Type == "dragMove" {
+			t.Fatalf("unexpected drag when second touch is far from first tap: %+v", r.m)
+		}
+		if m.Type == "move" {
+			sawMove = true
+		}
+	}
+	if !sawMove {
+		t.Fatalf("expected move, got %+v", r.m)
+	}
+}

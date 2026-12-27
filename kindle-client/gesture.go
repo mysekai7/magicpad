@@ -319,7 +319,7 @@ func (g *GestureEngine) frame() {
 				}
 			}
 		}
-		if len(current) == 1 && !g.cooldown && !g.lastTap.IsZero() && now.Sub(g.lastTap) < 300*time.Millisecond {
+		if len(current) == 1 && !g.cooldown && !g.lastTap.IsZero() && now.Sub(g.lastTap) < 260*time.Millisecond {
 			var p TouchPoint
 			for _, v := range current {
 				p = v
@@ -430,10 +430,12 @@ func (g *GestureEngine) update(now time.Time, current map[int]TouchPoint) {
 			g.send(Message{Type: "dragMove", DX: float64(ddx) * g.scale, DY: float64(ddy) * g.scale, DT: dt})
 			return
 		}
-		if g.doubleTapDrag && g.doubleCandidate && g.moved > 20 {
+		if g.doubleTapDrag && g.doubleCandidate && g.moved >= 10 {
 			if g.mode != "drag" {
 				g.mode = "drag"
 				g.send(Message{Type: "dragStart", Button: "left"})
+				ddx = p.X - g.startPoint().X
+				ddy = p.Y - g.startPoint().Y
 			}
 			g.send(Message{Type: "dragMove", DX: float64(ddx) * g.scale, DY: float64(ddy) * g.scale, DT: dt})
 			return
