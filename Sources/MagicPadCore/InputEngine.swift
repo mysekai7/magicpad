@@ -7,7 +7,7 @@ public protocol InputInjecting: AnyObject, Sendable {
     func isAccessibilityGranted(prompt: Bool) -> Bool
     func move(dx: Double, dy: Double, dt: Double)
     func click(button: MouseButton, count: Int)
-    func dragStart(button: MouseButton?)
+    func dragStart(button: MouseButton?, clickState: Int?)
     func dragMove(dx: Double, dy: Double, dt: Double)
     func dragEnd()
     func scrollStart()
@@ -29,6 +29,7 @@ public final class CGInputEngine: InputInjecting, @unchecked Sendable {
     private var scrollSpeed = 1.0
     private var activeDrag: CGMouseButton?
     private var activeDragClickState = 1
+    private var activeDragExplicitClickState = false
     private var scrollActive = false
     private var hasSentScrollBegan = false
     private var scrollRemX = 0.0
@@ -96,7 +97,7 @@ public final class CGInputEngine: InputInjecting, @unchecked Sendable {
         }
     }
 
-    public func dragStart(button: MouseButton?) {
+    public func dragStart(button: MouseButton?, clickState explicitClickState: Int? = nil) {
         queue.async {
             self.cancelMomentum()
             guard self.activeDrag == nil else { return }
@@ -104,16 +105,28 @@ public final class CGInputEngine: InputInjecting, @unchecked Sendable {
             let pos = CGEvent(source: nil)?.location ?? .zero
             let now = Date()
             let clickState: Int
-            if cgButton == .left,
-               now.timeIntervalSince(self.lastClickTime) <= NSEvent.doubleClickInterval,
-               hypot(self.lastClickPos.x - pos.x, self.lastClickPos.y - pos.y) <= 6 {
+            if let explicitClickState {
+                clickState = explicitClickState
+                self.activeDragExplicitClickState = true
+                self.clickCount = 0
+                self.lastClickTime = .distantPast
+            } else if cgButton == .left,
+                      now.timeIntervalSince(self.lastClickTime) <= NSEvent.doubleClickInterval,
+                      hypot(self.lastClickPos.x - pos.x, self.lastClickPos.y - pos.y) <= 6 {
                 clickState = min(3, self.clickCount + 1)
+                self.activeDragExplicitClickState = false
+                self.clickCount = clickState
+                self.lastClickTime = now
+                self.lastClickPos = pos
             } else {
                 clickState = 1
+                self.activeDragExplicitClickState = false
+                if cgButton == .left {
+                    self.clickCount = 1
+                    self.lastClickTime = now
+                    self.lastClickPos = pos
+                }
             }
-            self.clickCount = cgButton == .left ? clickState : 1
-            self.lastClickTime = now
-            self.lastClickPos = pos
             self.activeDrag = cgButton
             self.activeDragClickState = clickState
             let down = CGEvent(mouseEventSource: nil, mouseType: self.mouseType(button: cgButton, down: true), mouseCursorPosition: pos, mouseButton: cgButton)
@@ -310,6 +323,11 @@ public final class CGInputEngine: InputInjecting, @unchecked Sendable {
         up?.post(tap: .cghidEventTap)
         activeDrag = nil
         activeDragClickState = 1
+        if activeDragExplicitClickState {
+            clickCount = 0
+            lastClickTime = .distantPast
+            activeDragExplicitClickState = false
+        }
         physics.reset()
     }
 

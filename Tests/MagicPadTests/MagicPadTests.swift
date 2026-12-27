@@ -32,6 +32,7 @@ final class ProtocolTests: XCTestCase {
             ["type": "move", "dx": 3.0, "dy": -2.0, "dt": 0.016],
             ["type": "click", "button": "left", "count": 2],
             ["type": "dragStart", "button": "right"],
+            ["type": "dragStart", "button": "left", "clickState": 1],
             ["type": "dragMove", "dx": 1.0, "dy": 2.0, "dt": 0.02],
             ["type": "dragEnd"],
             ["type": "scrollStart"],
@@ -73,6 +74,32 @@ final class ProtocolTests: XCTestCase {
     func testInvalidKeyAndModifier() throws {
         XCTAssertThrowsError(try ProtocolCodec.decode(json(["v": 1, "type": "key", "key": "not-a-key", "modifiers": []])))
         XCTAssertThrowsError(try ProtocolCodec.decode(json(["v": 1, "type": "key", "key": "a", "modifiers": ["meta"]])))
+    }
+
+    func testDragStartOptionalClickState() throws {
+        XCTAssertEqual(
+            try ProtocolCodec.decode(json(["v": 1, "type": "dragStart", "button": "left"])),
+            .dragStart(button: .left, clickState: nil)
+        )
+        XCTAssertEqual(
+            try ProtocolCodec.decode(json(["v": 1, "type": "dragStart", "button": "left", "clickState": 1])),
+            .dragStart(button: .left, clickState: 1)
+        )
+        XCTAssertThrowsError(try ProtocolCodec.decode(json(["v": 1, "type": "dragStart", "button": "left", "clickState": 0]))) { error in
+            XCTAssertEqual(error as? ProtocolError, .outOfRange)
+        }
+        XCTAssertThrowsError(try ProtocolCodec.decode(json(["v": 1, "type": "dragStart", "button": "left", "clickState": 4]))) { error in
+            XCTAssertEqual(error as? ProtocolError, .outOfRange)
+        }
+        XCTAssertThrowsError(try ProtocolCodec.decode(json(["v": 1, "type": "dragStart", "button": "left", "clickState": true]))) { error in
+            XCTAssertEqual(error as? ProtocolError, .invalidMessage("clickState"))
+        }
+        XCTAssertThrowsError(try ProtocolCodec.decode(json(["v": 1, "type": "dragStart", "button": "left", "clickState": "1"]))) { error in
+            XCTAssertEqual(error as? ProtocolError, .invalidMessage("clickState"))
+        }
+        XCTAssertThrowsError(try ProtocolCodec.decode(json(["v": 1, "type": "dragStart", "button": "left", "clickState": 1.5]))) { error in
+            XCTAssertEqual(error as? ProtocolError, .invalidMessage("clickState"))
+        }
     }
 }
 
@@ -215,10 +242,12 @@ final class SessionLeaseTests: XCTestCase {
         private let lock = NSLock()
         var accessibility = true
         var releases = 0
+        var lastDragClickState: Int?
         func isAccessibilityGranted(prompt: Bool) -> Bool { lock.withLock { accessibility } }
         func move(dx: Double, dy: Double, dt: Double) {}
         func click(button: MouseButton, count: Int) {}
-        func dragStart(button: MouseButton?) {}
+        func dragStart(button: MouseButton?, clickState: Int?) { lock.withLock { lastDragClickState = clickState } }
+        func recordedDragClickState() -> Int? { lock.withLock { lastDragClickState } }
         func dragMove(dx: Double, dy: Double, dt: Double) {}
         func dragEnd() {}
         func scrollStart() {}
@@ -310,6 +339,16 @@ final class SessionLeaseTests: XCTestCase {
         waitForSession()
         XCTAssertTrue(client.isClosed())
         XCTAssertGreaterThanOrEqual(input.releaseCount(), 1)
+    }
+
+    func testDragStartExplicitClickStateIsForwarded() {
+        let input = MockInput()
+        let session = SessionController(token: "abc", input: input)
+        let client = Client()
+        session.receive(client, message: .auth(token: "abc"))
+        session.receive(client, message: .dragStart(button: .left, clickState: 1))
+        waitForSession()
+        XCTAssertEqual(input.recordedDragClickState(), 1)
     }
 }
 

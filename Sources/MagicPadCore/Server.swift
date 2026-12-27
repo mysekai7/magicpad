@@ -129,7 +129,7 @@ public final class SessionController: @unchecked Sendable {
         case .auth, .ping: break
         case .move(let x, let y, let dt): input.move(dx: x, dy: y, dt: dt)
         case .click(let b, let c): input.click(button: b, count: c)
-        case .dragStart(let b): input.dragStart(button: b)
+        case .dragStart(let b, let clickState): input.dragStart(button: b, clickState: clickState)
         case .dragMove(let x, let y, let dt): input.dragMove(dx: x, dy: y, dt: dt)
         case .dragEnd: input.dragEnd()
         case .scrollStart: input.scrollStart()

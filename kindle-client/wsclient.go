@@ -215,6 +215,9 @@ func (c *WSClient) Send(m Message) error {
 		if m.Button != "" {
 			obj["button"] = m.Button
 		}
+		if m.ClickState > 0 {
+			obj["clickState"] = m.ClickState
+		}
 	case "pinch":
 		obj["direction"] = m.Direction
 	case "gesture":

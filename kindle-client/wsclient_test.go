@@ -155,3 +155,39 @@ func TestWSClientFallsBackToSecondaryTarget(t *testing.T) {
 	}
 	c.Close()
 }
+
+func TestWSClientSendDragStartClickStateSerialization(t *testing.T) {
+	clientConn, serverConn := net.Pipe()
+	defer clientConn.Close()
+	defer serverConn.Close()
+
+	c := &WSClient{conn: clientConn}
+	done := make(chan []string, 1)
+	go func() {
+		var out []string
+		for i := 0; i < 2; i++ {
+			_, payload, err := readWSFrame(serverConn)
+			if err == nil {
+				out = append(out, string(payload))
+			}
+		}
+		done <- out
+	}()
+
+	if err := c.Send(Message{Type: "dragStart", Button: "left", ClickState: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Send(Message{Type: "dragStart", Button: "left"}); err != nil {
+		t.Fatal(err)
+	}
+	got := <-done
+	if len(got) != 2 {
+		t.Fatalf("got %d payloads, want 2: %+v", len(got), got)
+	}
+	if !strings.Contains(got[0], `"clickState":1`) {
+		t.Fatalf("expected clickState:1 in first payload, got %s", got[0])
+	}
+	if strings.Contains(got[1], `"clickState"`) {
+		t.Fatalf("expected no clickState in second payload, got %s", got[1])
+	}
+}

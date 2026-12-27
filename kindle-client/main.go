@@ -144,7 +144,7 @@ func main() {
 
 	go readInputEvents(touch, touchCh)
 	go readInputEvents(keys, keysCh)
-	ticker := time.NewTicker(50 * time.Millisecond)
+	ticker := time.NewTicker(10 * time.Millisecond)
 	defer ticker.Stop()
 	nextMinuteDelay := func(now time.Time) time.Duration {
 		next := now.Truncate(time.Minute).Add(time.Minute)
