@@ -518,6 +518,11 @@ func (g *GestureEngine) update(now time.Time, current map[int]TouchPoint) {
 			}
 			return
 		}
+		elapsed := now.Sub(g.started)
+		moveThreshold := 18.0
+		if elapsed >= 160*time.Millisecond {
+			moveThreshold = 8.0
+		}
 		if now.Before(g.graceUntil) && g.moved < 10 {
 			return
 		}
@@ -550,7 +555,7 @@ func (g *GestureEngine) update(now time.Time, current map[int]TouchPoint) {
 			return
 		}
 		if g.dragLockEnabled && g.secondTapOfLock {
-			if g.moved < 12 {
+			if g.moved < moveThreshold {
 				return
 			}
 			// Tap 1 + slide is always a normal cursor move (never accidental drag).
@@ -566,7 +571,7 @@ func (g *GestureEngine) update(now time.Time, current map[int]TouchPoint) {
 			g.send(Message{Type: "dragMove", DX: float64(ddx) * g.scale, DY: float64(ddy) * g.scale, DT: dt})
 			return
 		}
-		if g.mode == "" && g.moved >= 10 {
+		if g.mode == "" && g.moved >= moveThreshold {
 			g.mode = "move"
 			if st, ok := g.start[p.Slot]; ok {
 				ddx = p.X - st.X
@@ -748,7 +753,6 @@ func (g *GestureEngine) finish(now time.Time) {
 	}
 	elapsed := now.Sub(g.started)
 	isCleanTap := g.mode == "" && elapsed < 280*time.Millisecond && g.moved < 26
-	isFastRolledTap := g.mode == "move" && elapsed < 170*time.Millisecond && g.moved < 24
 
 	if g.dragLocked {
 		if g.mode == "dragLockMove" {
@@ -761,7 +765,7 @@ func (g *GestureEngine) finish(now time.Time) {
 		return
 	}
 	if g.armedDragLock {
-		if n == 1 && (isCleanTap || isFastRolledTap) {
+		if n == 1 && isCleanTap {
 			// 3rd quick tap -> native triple-click (select paragraph).
 			g.armedDragLock = false
 			g.send(Message{Type: "click", Button: "left", Count: 3})
@@ -771,7 +775,7 @@ func (g *GestureEngine) finish(now time.Time) {
 	}
 	if g.dragLockEnabled && g.secondTapOfLock {
 		g.secondTapOfLock = false
-		if n == 1 && (isCleanTap || isFastRolledTap) {
+		if n == 1 && isCleanTap {
 			// 2 quick taps (Tap 1 emitted click=1 immediately, Tap 2 lifted cleanly)
 			// -> arm drag-lock for next slide (or emit double-click if idle 450ms).
 			g.armedDragLock = true
@@ -781,7 +785,7 @@ func (g *GestureEngine) finish(now time.Time) {
 		g.resetAfterAllUp()
 		return
 	}
-	if n == 1 && (isCleanTap || isFastRolledTap) {
+	if n == 1 && isCleanTap {
 		if g.stats != nil {
 			g.stats.RecordTap(elapsed, g.moved)
 		}

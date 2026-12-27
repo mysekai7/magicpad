@@ -11,10 +11,10 @@ func TestMicroMoveBreaksGraceAndIncludesAccumulatedDelta(t *testing.T) {
 	frame(g, 0, 1, 400, 400)
 	syncFrame(g)
 	c.Advance(5 * time.Millisecond)
-	frame(g, 0, 1, 410, 400)
+	frame(g, 0, 1, 418, 400)
 	syncFrame(g)
-	if len(r.m) != 1 || r.m[0].Type != "move" || math.Abs(r.m[0].DX-10*g.scale) > 0.001 {
-		t.Fatalf("messages=%+v, want accumulated 10px move", r.m)
+	if len(r.m) != 1 || r.m[0].Type != "move" || math.Abs(r.m[0].DX-18*g.scale) > 0.001 {
+		t.Fatalf("messages=%+v, want accumulated 18px move", r.m)
 	}
 }
 
@@ -32,24 +32,32 @@ func TestSlightlyRolledTapStillClicks(t *testing.T) {
 		t.Fatalf("6px tap should cleanly click without moving, got: %+v", r.m)
 	}
 
-	// 14px fast rolled tap (<170ms): should still click on lift
+	// 16px leftward fingertip roll during a 100ms tap (e.g. closing browser tabs):
+	// MUST NOT move the cursor before clicking!
 	r.m = nil
 	c.Advance(300 * time.Millisecond)
 	frame(g, 0, 2, 400, 400)
 	syncFrame(g)
-	c.Advance(40 * time.Millisecond)
-	frame(g, 0, 2, 414, 400)
+	c.Advance(50 * time.Millisecond)
+	frame(g, 0, 2, 384, 400)
 	syncFrame(g)
 	c.Advance(50 * time.Millisecond)
 	lift(g, 0)
-	foundClick := false
-	for _, m := range r.m {
-		if m.Type == "click" && m.Button == "left" {
-			foundClick = true
-		}
+	if len(r.m) != 1 || r.m[0].Type != "click" || r.m[0].Button != "left" {
+		t.Fatalf("16px rolled tap must click with ZERO cursor drift, got: %+v", r.m)
 	}
-	if !foundClick {
-		t.Fatalf("14px fast rolled tap should still click, got: %+v", r.m)
+}
+
+func TestSlowMicroAimingMovesAfterTapShield(t *testing.T) {
+	g, r, c := newTestEngine()
+	frame(g, 0, 1, 400, 400)
+	syncFrame(g)
+	c.Advance(170 * time.Millisecond)
+	frame(g, 0, 1, 410, 400)
+	syncFrame(g)
+	lift(g, 0)
+	if len(r.m) != 1 || r.m[0].Type != "move" || math.Abs(r.m[0].DX-10*g.scale) > 0.001 {
+		t.Fatalf("expected 10px precision micro-move after 160ms without click, got: %+v", r.m)
 	}
 }
 
