@@ -128,6 +128,7 @@ chmod +x scripts/deploy-kindle.sh
 | Input | Action |
 | :--- | :--- |
 | **1-finger move / tap** | Move cursor / Left click (native double & triple-click supported) |
+| **Double-tap + slide (Drag Lock)** | Two quick taps arm left-button Drag Lock (`clickState=1`, `0.65x` precision speed) → slide to select/drag (lift & reposition freely) → single tap to release without deselecting |
 | **2-finger slide** | Natural inertial scrolling (vertical/horizontal axis-locked; swipe right/left for browser Back/Forward) |
 | **2-finger tap** | Right click |
 | **Multi-finger grab (inward)** | Open macOS **Apps / Launchpad** (no accidental zoom; pass `--pinch zoom` to restore `⌘+`/`⌘-`) |

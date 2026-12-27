@@ -24,6 +24,7 @@ func main() {
 	rotate := flag.Int("rotate", 90, "")
 	scale := flag.Float64("scale", 1.15, "")
 	doubleTapDrag := flag.Bool("double-tap-drag", false, "")
+	dragLock := flag.Bool("drag-lock", false, "")
 	three := flag.String("three", "swipe", "")
 	pinchMode := flag.String("pinch", "apps", "")
 	touchDev := flag.String("touch-dev", "", "")
@@ -71,6 +72,7 @@ func main() {
 	eng.SetRotation(*rotate)
 	eng.SetScale(*scale)
 	eng.SetDoubleTapDrag(*doubleTapDrag)
+	eng.SetDragLock(*dragLock)
 	eng.SetThreeMode(*three)
 	eng.SetPinchMode(*pinchMode)
 	eng.SetRightButtonMode(*rightBtn)
@@ -142,7 +144,7 @@ func main() {
 
 	go readInputEvents(touch, touchCh)
 	go readInputEvents(keys, keysCh)
-	ticker := time.NewTicker(200 * time.Millisecond)
+	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
 	nextMinuteDelay := func(now time.Time) time.Duration {
 		next := now.Truncate(time.Minute).Add(time.Minute)

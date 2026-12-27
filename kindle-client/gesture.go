@@ -58,6 +58,15 @@ type GestureEngine struct {
 	lastTapX, lastTapY                              int
 	doubleCandidate                                 bool
 	doubleTapDrag                                   bool
+	dragLockEnabled                                 bool
+	pendingTap                                      bool
+	pendingTapAt                                    time.Time
+	pendingTapX, pendingTapY                        int
+	secondTapOfLock                                 bool
+	armedDragLock                                   bool
+	armedDragLockAt                                 time.Time
+	dragLocked                                      bool
+	dragLockActiveAt                                time.Time
 	physPrimary, physSecondary                      bool
 	physLeftDown                                    bool
 	physDownAt                                      time.Time
@@ -89,6 +98,7 @@ func (g *GestureEngine) SetPinchMode(v string) {
 	}
 }
 func (g *GestureEngine) SetDoubleTapDrag(v bool) { g.doubleTapDrag = v }
+func (g *GestureEngine) SetDragLock(v bool)      { g.dragLockEnabled = v }
 func (g *GestureEngine) SetRotation(v int) {
 	g.rotate = v
 	g.primaryCode, g.secondaryCode = PhysicalButtons(v)
@@ -139,7 +149,38 @@ func (g *GestureEngine) Reset() {
 	g.exitFired = false
 	g.shortcut = -1
 	g.scrollSamples = nil
+	g.scrollLock = ""
+	g.scrollSumX, g.scrollSumY = 0, 0
 	g.lastScrollEnd = time.Time{}
+	g.pendingTap = false
+	g.secondTapOfLock = false
+	g.armedDragLock = false
+	g.releaseDragLock()
+}
+
+func (g *GestureEngine) flushPendingTap() {
+	if !g.pendingTap {
+		return
+	}
+	g.pendingTap = false
+	g.secondTapOfLock = false
+	g.send(Message{Type: "click", Button: "left", Count: 1})
+}
+
+func (g *GestureEngine) flushArmedDragLock() {
+	if !g.armedDragLock {
+		return
+	}
+	g.armedDragLock = false
+	g.send(Message{Type: "click", Button: "left", Count: 2})
+}
+
+func (g *GestureEngine) releaseDragLock() {
+	if !g.dragLocked {
+		return
+	}
+	g.dragLocked = false
+	g.send(Message{Type: "dragEnd"})
 }
 func (g *GestureEngine) send(m Message) {
 	if g.stats != nil {
@@ -298,7 +339,7 @@ func (g *GestureEngine) frame() {
 		g.ignored = false
 		g.scrollSamples = nil
 		g.scrollLock, g.scrollSumX, g.scrollSumY = "", 0, 0
-		if !g.physLeftDown && !g.lastScrollEnd.IsZero() && now.Sub(g.lastScrollEnd) <= 2500*time.Millisecond {
+		if !g.physLeftDown && !g.dragLocked && !g.lastScrollEnd.IsZero() && now.Sub(g.lastScrollEnd) <= 2500*time.Millisecond {
 			g.send(Message{Type: "cancel"})
 		}
 		if z, ok := g.shortcutFor(current); ok {
@@ -319,7 +360,35 @@ func (g *GestureEngine) frame() {
 				}
 			}
 		}
-		if len(current) == 1 && !g.cooldown && !g.lastTap.IsZero() && now.Sub(g.lastTap) < 260*time.Millisecond {
+
+		g.secondTapOfLock = false
+		if g.dragLocked {
+			if n >= 2 || g.shortcut >= 0 {
+				g.releaseDragLock()
+			} else {
+				g.dragLockActiveAt = now
+			}
+		} else if g.armedDragLock {
+			if n >= 2 || g.shortcut >= 0 || now.Sub(g.armedDragLockAt) > 550*time.Millisecond {
+				g.flushArmedDragLock()
+			}
+		} else if g.pendingTap {
+			if n == 1 && g.shortcut < 0 && now.Sub(g.pendingTapAt) <= 220*time.Millisecond {
+				var p TouchPoint
+				for _, v := range current {
+					p = v
+				}
+				if math.Hypot(float64(p.X-g.pendingTapX), float64(p.Y-g.pendingTapY)) <= 55 {
+					g.secondTapOfLock = true
+				} else {
+					g.flushPendingTap()
+				}
+			} else {
+				g.flushPendingTap()
+			}
+		}
+
+		if !g.dragLockEnabled && len(current) == 1 && !g.cooldown && !g.lastTap.IsZero() && now.Sub(g.lastTap) < 260*time.Millisecond {
 			var p TouchPoint
 			for _, v := range current {
 				p = v
@@ -331,6 +400,9 @@ func (g *GestureEngine) frame() {
 	}
 
 	if g.active && !startedThisFrame && n > prevCount && g.mode == "" && !g.cooldown {
+		g.flushPendingTap()
+		g.flushArmedDragLock()
+		g.releaseDragLock()
 		g.startCount = max(g.startCount, n)
 		g.start = copyPoints(current)
 		g.prev = copyPoints(current)
@@ -428,6 +500,48 @@ func (g *GestureEngine) update(now time.Time, current map[int]TouchPoint) {
 		if g.physLeftDown {
 			g.mode = "physDrag"
 			g.send(Message{Type: "dragMove", DX: float64(ddx) * g.scale, DY: float64(ddy) * g.scale, DT: dt})
+			return
+		}
+		if g.dragLocked {
+			if g.mode != "dragLockMove" && g.moved >= 8 {
+				g.mode = "dragLockMove"
+				ddx = p.X - g.startPoint().X
+				ddy = p.Y - g.startPoint().Y
+			}
+			if g.mode == "dragLockMove" {
+				ds := g.scale * 0.65
+				g.dragLockActiveAt = now
+				g.send(Message{Type: "dragMove", DX: float64(ddx) * ds, DY: float64(ddy) * ds, DT: dt})
+			}
+			return
+		}
+		if g.armedDragLock {
+			if g.moved >= 8 {
+				g.armedDragLock = false
+				g.dragLocked = true
+				g.dragLockActiveAt = now
+				g.mode = "dragLockMove"
+				g.send(Message{Type: "dragStart", Button: "left"})
+				ds := g.scale * 0.65
+				ddx = p.X - g.startPoint().X
+				ddy = p.Y - g.startPoint().Y
+				g.send(Message{Type: "dragMove", DX: float64(ddx) * ds, DY: float64(ddy) * ds, DT: dt})
+			}
+			return
+		}
+		if g.dragLockEnabled && g.pendingTap && g.secondTapOfLock {
+			if g.moved >= 10 {
+				g.pendingTap = false
+				g.secondTapOfLock = false
+				g.dragLocked = true
+				g.dragLockActiveAt = now
+				g.mode = "dragLockMove"
+				g.send(Message{Type: "dragStart", Button: "left"})
+				ds := g.scale * 0.65
+				ddx = p.X - g.startPoint().X
+				ddy = p.Y - g.startPoint().Y
+				g.send(Message{Type: "dragMove", DX: float64(ddx) * ds, DY: float64(ddy) * ds, DT: dt})
+			}
 			return
 		}
 		if g.doubleTapDrag && g.doubleCandidate && g.moved >= 10 {
@@ -618,17 +732,58 @@ func (g *GestureEngine) finish(now time.Time) {
 	elapsed := now.Sub(g.started)
 	isCleanTap := g.mode == "" && elapsed < 280*time.Millisecond && g.moved < 26
 	isFastRolledTap := g.mode == "move" && elapsed < 170*time.Millisecond && g.moved < 24
+
+	if g.dragLocked {
+		if g.mode == "dragLockMove" {
+			g.dragLockActiveAt = now
+		} else if n == 1 && isCleanTap {
+			// Single tap while drag-locked cleanly releases left button without deselecting text.
+			g.releaseDragLock()
+		}
+		g.resetAfterAllUp()
+		return
+	}
+	if g.armedDragLock {
+		if n == 1 && isCleanTap {
+			// 3rd quick tap -> native triple-click (select paragraph).
+			g.armedDragLock = false
+			g.send(Message{Type: "click", Button: "left", Count: 3})
+		}
+		g.resetAfterAllUp()
+		return
+	}
+	if g.dragLockEnabled && g.pendingTap && g.secondTapOfLock {
+		if n == 1 && isCleanTap {
+			// 2 quick taps (both lifted) -> arm drag-lock for next slide (or double-click if idle).
+			g.pendingTap = false
+			g.secondTapOfLock = false
+			g.armedDragLock = true
+			g.armedDragLockAt = now
+		} else {
+			g.flushPendingTap()
+		}
+		g.resetAfterAllUp()
+		return
+	}
 	if n == 1 && (isCleanTap || isFastRolledTap) {
 		if g.stats != nil {
 			g.stats.RecordTap(elapsed, g.moved)
 		}
-		// Emit each tap as an individual left click. This preserves native
-		// double/triple-click recognition in the receiver without making the
-		// gesture engine synthesize a drag or swallow the second tap.
-		g.send(Message{Type: "click", Button: "left", Count: 1})
-		g.lastTap = now
-		for _, p := range g.start {
-			g.lastTapX, g.lastTapY = p.X, p.Y
+		if g.dragLockEnabled {
+			g.pendingTap = true
+			g.pendingTapAt = now
+			for _, p := range g.start {
+				g.pendingTapX, g.pendingTapY = p.X, p.Y
+			}
+		} else {
+			// Emit each tap as an individual left click. This preserves native
+			// double/triple-click recognition in the receiver without making the
+			// gesture engine synthesize a drag or swallow the second tap.
+			g.send(Message{Type: "click", Button: "left", Count: 1})
+			g.lastTap = now
+			for _, p := range g.start {
+				g.lastTapX, g.lastTapY = p.X, p.Y
+			}
 		}
 	}
 	if g.mode == "" && g.startCount == 2 && now.Sub(g.started) < 260*time.Millisecond && g.moved < 28 {
@@ -714,6 +869,11 @@ func (g *GestureEngine) ProcessKeyEvent(e InputEvent) {
 	}
 	now := g.now.Now()
 	down := e.Value != 0
+	if down {
+		g.flushPendingTap()
+		g.flushArmedDragLock()
+		g.releaseDragLock()
+	}
 	if e.Code == g.primaryCode {
 		if down && !g.physPrimary {
 			g.physPrimary = true
@@ -760,5 +920,15 @@ func (g *GestureEngine) checkExitChord(now time.Time) {
 	}
 }
 func (g *GestureEngine) CheckTimers() {
-	g.checkExitChord(g.now.Now())
+	now := g.now.Now()
+	g.checkExitChord(now)
+	if g.pendingTap && !g.active && now.Sub(g.pendingTapAt) >= 220*time.Millisecond {
+		g.flushPendingTap()
+	}
+	if g.armedDragLock && !g.active && now.Sub(g.armedDragLockAt) >= 550*time.Millisecond {
+		g.flushArmedDragLock()
+	}
+	if g.dragLocked && !g.active && now.Sub(g.dragLockActiveAt) >= 8*time.Second {
+		g.releaseDragLock()
+	}
 }
