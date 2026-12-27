@@ -75,6 +75,7 @@ type GestureEngine struct {
 	lastScrollEnd                                   time.Time
 	stats                                           *StatsTracker
 	onExit                                          func()
+	onLightTap                                      func()
 }
 
 func NewGestureEngine(s Sender) *GestureEngine {
@@ -122,6 +123,7 @@ func (g *GestureEngine) SetClock(c Clock) {
 	}
 }
 func (g *GestureEngine) SetExitCallback(f func())        { g.onExit = f }
+func (g *GestureEngine) SetLightTapCallback(f func())    { g.onLightTap = f }
 func (g *GestureEngine) SetStatsTracker(s *StatsTracker) { g.stats = s }
 func (g *GestureEngine) Reset() {
 	g.slots = map[int]TouchPoint{}
@@ -238,16 +240,19 @@ func pairDist(m map[int]TouchPoint) float64 {
 	}
 	return math.Hypot(float64(a.X-b.X), float64(a.Y-b.Y))
 }
+const shortcutLightZone = 4
+
 func (g *GestureEngine) shortcutFor(m map[int]TouchPoint) (int, bool) {
 	if len(m) != 1 {
 		return -1, false
 	}
 	for _, p := range m {
-		_, y, w, h := Transform(p.RawX, p.RawY, g.rotate)
+		x, y, w, h := Transform(p.RawX, p.RawY, g.rotate)
 		if y >= h-110 {
-			// Use oriented coordinates for the shortcut columns.
-			x, _, _, _ := Transform(p.RawX, p.RawY, g.rotate)
 			return min(3, x/(w/4)), true
+		}
+		if y < 84 && x >= w/2-160 && x <= w/2+160 {
+			return shortcutLightZone, true
 		}
 	}
 	return -1, false
@@ -577,11 +582,17 @@ func (g *GestureEngine) trimScrollSamples(now time.Time) {
 func (g *GestureEngine) finish(now time.Time) {
 	n := len(g.start)
 	if g.shortcut >= 0 && now.Sub(g.started) < 350*time.Millisecond && g.moved < 35 {
-		names := []string{"missionControl", "spaceLeft", "spaceRight", "launchpad"}
 		if g.stats != nil {
 			g.stats.RecordShortcut()
 		}
-		g.send(Message{Type: "gesture", Name: names[g.shortcut]})
+		if g.shortcut == shortcutLightZone {
+			if g.onLightTap != nil {
+				g.onLightTap()
+			}
+		} else {
+			names := []string{"missionControl", "spaceLeft", "spaceRight", "launchpad"}
+			g.send(Message{Type: "gesture", Name: names[g.shortcut]})
+		}
 		g.resetAfterAllUp()
 		return
 	}

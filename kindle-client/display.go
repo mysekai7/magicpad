@@ -55,27 +55,29 @@ type renderRequest struct {
 }
 
 type Display struct {
-	enabled   bool
-	mu        sync.Mutex
-	path      string
-	rotate    int
-	three     string
-	status    bool
-	linkLabel string
-	loc       *time.Location
-	reqCh     chan renderRequest
-	stopCh    chan struct{}
-	doneCh    chan struct{}
-	started   bool
-	stopped   bool
+	enabled    bool
+	mu         sync.Mutex
+	path       string
+	rotate     int
+	three      string
+	status     bool
+	linkLabel  string
+	lightLabel string
+	loc        *time.Location
+	reqCh      chan renderRequest
+	stopCh     chan struct{}
+	doneCh     chan struct{}
+	started    bool
+	stopped    bool
 }
 
 func NewDisplay(enabled bool) *Display {
 	return &Display{
-		enabled: enabled,
-		path:    "/mnt/us/usbnet/bin/fbink",
-		three:   "swipe",
-		loc:     time.FixedZone("LOCAL", 8*3600),
+		enabled:    enabled,
+		path:       "/mnt/us/usbnet/bin/fbink",
+		three:      "swipe",
+		lightLabel: LightLow.Label(),
+		loc:        time.FixedZone("LOCAL", 8*3600),
 	}
 }
 
@@ -248,10 +250,10 @@ func RenderUIImage(path string, rotate int, connected bool, threeMode string) er
 // RenderUIImageAt renders a raw 1264x1680 grayscale PNG with a centered
 // minimalist desk clock and pixel-aligned bottom shortcut bar.
 func RenderUIImageAt(path string, rotate int, connected bool, threeMode string, now time.Time) error {
-	return renderUIImageWithLink(path, rotate, connected, "", threeMode, now)
+	return renderUIImageWithLink(path, rotate, connected, "", LightLow.Label(), threeMode, now)
 }
 
-func renderUIImageWithLink(path string, rotate int, connected bool, linkLabel string, threeMode string, now time.Time) error {
+func renderUIImageWithLink(path string, rotate int, connected bool, linkLabel string, lightLabel string, threeMode string, now time.Time) error {
 	img := image.NewGray(image.Rect(0, 0, RawWidth, RawHeight))
 	for i := range img.Pix {
 		img.Pix[i] = 255
@@ -284,6 +286,14 @@ func renderUIImageWithLink(path string, rotate int, connected bool, linkLabel st
 		mode = "DRAG"
 	}
 	drawText(img, "MAGICPAD", 36, 28, 3, rotate, 120)
+	if lightLabel != "" {
+		pillX, pillY, pillW, pillH := w/2-145, 16, 290, 48
+		drawLine(img, pillX, pillY, pillX+pillW, pillY, rotate, 150)
+		drawLine(img, pillX, pillY+pillH, pillX+pillW, pillY+pillH, rotate, 150)
+		drawLine(img, pillX, pillY, pillX, pillY+pillH, rotate, 150)
+		drawLine(img, pillX+pillW, pillY, pillX+pillW, pillY+pillH, rotate, 150)
+		drawCentered(img, lightLabel, pillX, pillW, pillY+14, 3, rotate, 60)
+	}
 	right := status + "  3F:" + mode
 	drawText(img, right, w-36-len([]rune(right))*18, 28, 3, rotate, statusColor)
 
@@ -355,12 +365,12 @@ func (d *Display) renderSync(full bool, now time.Time) {
 		return
 	}
 	d.mu.Lock()
-	rotate, status, linkLabel, three, loc := d.rotate, d.status, d.linkLabel, d.three, d.loc
+	rotate, status, linkLabel, lightLabel, three, loc := d.rotate, d.status, d.linkLabel, d.lightLabel, d.three, d.loc
 	d.mu.Unlock()
 	if loc == nil {
 		loc = time.Local
 	}
-	if err := renderUIImageWithLink(uiPNGPath, rotate, status, linkLabel, three, now.In(loc)); err != nil {
+	if err := renderUIImageWithLink(uiPNGPath, rotate, status, linkLabel, lightLabel, three, now.In(loc)); err != nil {
 		return
 	}
 	args := []string{"-q"}
@@ -425,6 +435,18 @@ func (d *Display) worker() {
 }
 
 func (d *Display) SetThreeMode(mode string) { d.mu.Lock(); d.three = mode; d.mu.Unlock() }
+
+func (d *Display) SetLightMode(mode LightMode) {
+	label := mode.Label()
+	d.mu.Lock()
+	changed := d.lightLabel != label
+	d.lightLabel = label
+	started := d.started
+	d.mu.Unlock()
+	if changed && started {
+		d.enqueue(renderRequest{full: false, now: time.Now()})
+	}
+}
 
 func (d *Display) Status(connected bool) {
 	d.LinkStatus(connected, "")

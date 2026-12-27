@@ -31,6 +31,8 @@ func main() {
 	noDisplay := flag.Bool("no-display", false, "")
 	rightBtn := flag.String("right-btn", "right", "")
 	tzOffset := flag.Int("tz-offset", 8, "")
+	lightMode := flag.String("light", "low", "")
+	lightFile := flag.String("light-file", "/mnt/us/extensions/magicpad/light_mode", "")
 	debugStats := flag.Bool("debug-stats", false, "")
 	flag.Parse()
 	if *token == "" {
@@ -49,10 +51,15 @@ func main() {
 		}()
 	}
 
+	frontlight := NewFrontlightController(ParseLightMode(*lightMode), *lightFile, !*noDisplay)
+	frontlight.Start()
+	defer frontlight.Restore()
+
 	ws := NewWSClient(*host, *port, *token)
 	display := NewDisplay(!*noDisplay)
 	display.SetTZOffsetHours(*tzOffset)
 	display.SetThreeMode(*three)
+	display.SetLightMode(frontlight.Mode())
 	display.Start(*rotate)
 	defer display.Stop()
 	var stats *StatsTracker
@@ -75,6 +82,10 @@ func main() {
 	exitCh := make(chan struct{})
 	var exitOnce sync.Once
 	eng.SetExitCallback(func() { exitOnce.Do(func() { close(exitCh) }) })
+	eng.SetLightTapCallback(func() {
+		next := frontlight.Cycle()
+		display.SetLightMode(next)
+	})
 
 	stopWS := make(chan struct{})
 	go func() { _ = ws.Run(stopWS) }()

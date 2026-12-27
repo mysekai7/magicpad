@@ -173,6 +173,18 @@ func TestShortcutNoCursorMove(t *testing.T) {
 	if len(r.m) != 1 || r.m[0].Type != "gesture" || r.m[0].Name != "launchpad" {
 		t.Fatalf("zone 3 should open apps, got=%+v", r.m)
 	}
+	// Top-center pill triggers frontlight callback without sending cursor/gesture events
+	r.m = nil
+	lightTaps := 0
+	g.SetLightTapCallback(func() { lightTaps++ })
+	c.Advance(200 * time.Millisecond)
+	frame(g, 0, 3, RawWidth/2, 36)
+	syncFrame(g)
+	c.Advance(80 * time.Millisecond)
+	lift(g, 0)
+	if lightTaps != 1 || len(r.m) != 0 {
+		t.Fatalf("light pill should fire callback only: taps=%d messages=%+v", lightTaps, r.m)
+	}
 }
 func TestTapThenMoveDoesNotTriggerAccidentalDrag(t *testing.T) {
 	g, r, c := newTestEngine()

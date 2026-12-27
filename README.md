@@ -137,7 +137,8 @@ chmod +x scripts/deploy-kindle.sh
 | **Left physical button** | Physical Left Click / Double-Click / Hold + 1-finger move to drag |
 | **Right physical button** | Physical Right Click (`--right-btn missionControl` optional) |
 | **Bottom 4 e-ink buttons** | `MISSION` · `< SPACE` · `SPACE >` · `APPS` |
-| **Hold both physical buttons (1.2s)** | Cleanly exit MagicPad and restore Kindle UI & auto-sleep |
+| **Top-center `[ LIGHT:... ]` pill** | Tap to cycle Kindle frontlight: `OFF` / `LOW` / `MID` / `AUTO` (auto-brightness disabled by default; choice persisted) |
+| **Hold both physical buttons (1.2s)** | Cleanly exit MagicPad and restore Kindle UI, frontlight, & auto-sleep |
 
 ### iPhone / Android Web Client
 
