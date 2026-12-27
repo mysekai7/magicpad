@@ -53,6 +53,8 @@ On Kindle Oasis 2, MagicPad also transforms the matte 300 PPI e-ink screen into 
 
 ## Quick Start
 
+> **Installing with an AI Agent?** Point Claude Code, Codex, Cursor, or Antigravity to [`AGENTS.md`](AGENTS.md) and ask: *"Read `AGENTS.md` and install MagicPad for my Mac and Kindle (or phone)."* It includes preflight checks, exact human-in-the-loop checkpoints (like macOS Accessibility), and hardware troubleshooting.
+
 ### 1. macOS Server
 
 **Requirements:** macOS 13+ with Swift 6+ (`swift` CLI).
@@ -175,7 +177,7 @@ chmod +x scripts/deploy-kindle.sh
 
 ## Development & Testing
 
-Run the macOS Swift test suite (32 tests covering RFC 6455 framing, Origin validation, protocol bounds, multi-display clamping, pointer physics, QR rendering, and session lease arbitration):
+Run the macOS Swift test suite (34 tests covering RFC 6455 framing, Origin validation, protocol bounds, explicit `dragStart` click states, multi-display clamping, pointer physics, QR rendering, and session lease arbitration):
 
 ```bash
 swift test
