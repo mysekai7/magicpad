@@ -94,7 +94,7 @@ If your Kindle is dedicated to being a trackpad:
 | `--three` | `swipe` | Three-finger mode: `swipe` (macOS default Spaces/Mission Control) or `drag` (3-finger drag) |
 | `--pinch` | `apps` | Multi-finger grab/spread mode: `apps` (Grab → Apps, Spread → Show Desktop) or `zoom` (`⌘+`/`⌘-`) |
 | `--right-btn` | `right` | Secondary physical button: `right` or `missionControl` |
-| `--double-tap-drag` | `false` (enabled in `start.sh`) | Enable macOS-style tap-and-a-half drag (requires second touch within 260 ms and 45 px of the first tap; disable in KUAL via `DOUBLE_TAP_DRAG=0` in `config`) |
+| `--double-tap-drag` | `false` | Optional macOS-style tap-and-a-half drag (opt-in via `DOUBLE_TAP_DRAG=1` in `config`; physical left button hold+move is recommended) |
 | `--tz-offset` | `8` | Clock UTC offset in hours (e.g. `8` for UTC+8, `0` for UTC, `-5` for EST) |
 | `--light` | `low` | Initial frontlight preset (`off`, `low`, `mid`, `auto`; auto-sensing disabled unless `auto`; persisted on tap) |
 | `--light-file` | `/mnt/us/extensions/magicpad/light_mode` | File used to persist the user's chosen frontlight preset |

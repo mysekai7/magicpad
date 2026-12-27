@@ -22,7 +22,7 @@ fi
 HOSTS=""
 PORT=8765
 DEBUG=""
-DOUBLE_TAP_DRAG=1
+DOUBLE_TAP_DRAG=0
 if [ -f /mnt/us/extensions/magicpad/config ]; then
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
