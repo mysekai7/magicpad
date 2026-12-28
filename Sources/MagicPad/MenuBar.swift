@@ -10,10 +10,13 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private let token: String
     private var onQuit: () -> Void
     private var snapshot: SessionSnapshot
+    private var telemetry: TelemetryPayload?
 
     private let connectionItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private let accessibilityItem = NSMenuItem(title: "", action: #selector(openAccessibilitySettings), keyEquivalent: "")
     private let kindleItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    private let systemItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    private let t3Item = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private let copyURLItem = NSMenuItem(title: "Copy Phone Pairing URL", action: #selector(copyPairingURL), keyEquivalent: "c")
 
     init(port: UInt16, token: String, initialSnapshot: SessionSnapshot, onQuit: @escaping () -> Void = {}) {
@@ -28,6 +31,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         menu.autoenablesItems = false
         connectionItem.isEnabled = false
         kindleItem.isEnabled = false
+        systemItem.isEnabled = false
+        t3Item.isEnabled = false
         accessibilityItem.target = self
         copyURLItem.target = self
 
@@ -38,6 +43,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         menu.addItem(accessibilityItem)
         menu.addItem(.separator())
         menu.addItem(kindleItem)
+        menu.addItem(systemItem)
+        menu.addItem(t3Item)
         menu.addItem(copyURLItem)
         menu.addItem(.separator())
         menu.addItem(quitItem)
@@ -52,6 +59,11 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     func update(_ newSnapshot: SessionSnapshot) {
         snapshot = newSnapshot
+        render()
+    }
+
+    func updateTelemetry(_ payload: TelemetryPayload) {
+        telemetry = payload
         render()
     }
 
@@ -96,6 +108,31 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             kindleItem.title = "Kindle USB: \(usb.address):\(port) (Ready)"
         } else {
             kindleItem.title = "Kindle USB: Not detected"
+        }
+        if let telemetry {
+            let system = telemetry.system
+            let swapPart = system.swapUsedGB >= 1.0 ? String(format: " · SWP %.1fG", system.swapUsedGB) : ""
+            systemItem.title = String(format: "System: CPU %d%% · MEM %d%% (%.1f/%.1fG)%@ · DISK %d%% (%.1fG free)", system.cpuPercent, system.memPercent, system.memUsedGB, system.memTotalGB, swapPart, system.diskPercent, system.diskFreeGB)
+            systemItem.isHidden = false
+            if let t3 = telemetry.t3, t3.available {
+                var parts = [String]()
+                if t3.runningThreads > 0 { parts.append("\(t3.runningThreads) run") }
+                if t3.waitingThreads > 0 { parts.append("\(t3.waitingThreads) wait") }
+                if t3.failedThreads > 0 { parts.append("\(t3.failedThreads) fail") }
+                for q in t3.quotas { parts.append("\(q.label) \(q.remainingPercent)%") }
+                if !t3.topModels.isEmpty { parts.append(String(format: "Today $%.2f", t3.todayCostUsd)) }
+                if !parts.isEmpty {
+                    t3Item.title = "T3: " + parts.joined(separator: " · ")
+                    t3Item.isHidden = false
+                } else {
+                    t3Item.isHidden = true
+                }
+            } else {
+                t3Item.isHidden = true
+            }
+        } else {
+            systemItem.isHidden = true
+            t3Item.isHidden = true
         }
         copyURLItem.isEnabled = true
     }

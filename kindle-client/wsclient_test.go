@@ -191,3 +191,37 @@ func TestWSClientSendDragStartClickStateSerialization(t *testing.T) {
 		t.Fatalf("expected no clickState in second payload, got %s", got[1])
 	}
 }
+
+func TestWSClientReadLoopDeliversTelemetryInOrder(t *testing.T) {
+	clientConn, serverConn := net.Pipe()
+	defer clientConn.Close()
+	defer serverConn.Close()
+
+	c := &WSClient{
+		conn:   clientConn,
+		reader: bufio.NewReader(clientConn),
+	}
+	var received []Telemetry
+	c.SetTelemetryCallback(func(tel Telemetry) {
+		received = append(received, tel)
+	})
+
+	go func() {
+		f1 := `{"v":1,"type":"telemetry","system":{"cpuPercent":25,"memPercent":82,"memUsedGB":13.1,"memTotalGB":16.0,"swapUsedGB":6.5,"diskPercent":91,"diskFreeGB":46.0},"t3":{"available":true,"runningThreads":1,"waitingThreads":0,"failedThreads":0,"quotas":[{"label":"WK","remainingPercent":4}],"todayCostUsd":25.2,"topModels":[{"name":"NEON","totalTokens":70900000,"costUsd":22.27}]}}`
+		f2 := `{"v":1,"type":"telemetry","system":{"cpuPercent":55,"memPercent":84,"memUsedGB":13.4,"memTotalGB":16.0,"swapUsedGB":6.5,"diskPercent":91,"diskFreeGB":46.0}}`
+		serverFrame(serverConn, 1, []byte(f1))
+		serverFrame(serverConn, 1, []byte(f2))
+		serverFrame(serverConn, 8, nil)
+	}()
+
+	_ = c.ReadLoop()
+	if len(received) != 2 {
+		t.Fatalf("got %d telemetry messages, want 2: %+v", len(received), received)
+	}
+	if received[0].System.CPUPercent != 25 || received[0].T3 == nil || received[0].T3.Quotas[0].RemainingPercent != 4 {
+		t.Fatalf("unexpected first telemetry: %+v", received[0])
+	}
+	if received[1].System.CPUPercent != 55 || received[1].T3 != nil {
+		t.Fatalf("unexpected second telemetry: %+v", received[1])
+	}
+}

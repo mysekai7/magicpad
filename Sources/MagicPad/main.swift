@@ -3,7 +3,7 @@ import Foundation
 import MagicPadCore
 
 func usage() {
-    print("MagicPad — macOS trackpad server\nUsage: MagicPad [--port 8765] [--host 0.0.0.0] [--rotate-token] [--no-qr] [--no-menubar]")
+    print("MagicPad — macOS trackpad server\nUsage: MagicPad [--port 8765] [--host 0.0.0.0] [--rotate-token] [--no-qr] [--no-menubar] [--no-telemetry]")
 }
 
 let config: MagicPadConfig
@@ -72,11 +72,15 @@ do {
             )
 
             do {
-                let server = try MagicPadServer(config: config, token: token, inputEngine: engine) { snapshot in
+                let server = try MagicPadServer(config: config, token: token, inputEngine: engine, onStateChange: { snapshot in
                     Task { @MainActor in
                         menuBar.update(snapshot)
                     }
-                }
+                }, onTelemetry: { payload in
+                    Task { @MainActor in
+                        menuBar.updateTelemetry(payload)
+                    }
+                })
                 let stopAndQuit = {
                     server.stop()
                     app.terminate(nil)

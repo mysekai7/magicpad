@@ -410,13 +410,115 @@ final class QRCodeTests: XCTestCase {
     }
 }
 
+final class TelemetryParserTests: XCTestCase {
+    func testParsesLimitsAndTokens() throws {
+        let limits = Data(#"{"accounts":[{"limits":{"windows":[{"kind":"session","label":"Session","usedPercent":88},{"kind":"weekly","label":"Weekly","remainingPercent":4},{"kind":"other","label":"Claude and GPT weekly","usedPercent":10}]}}]}"#.utf8)
+        XCTAssertEqual(T3CLIParser.parseLimits(limits).map(\.label), ["WK", "5H", "CG-WK"])
+        XCTAssertEqual(T3CLIParser.parseLimits(limits).map(\.remainingPercent), [4, 12, 90])
+        let tokens = Data(#"{"buckets":[{"model":"vendor/deepseek-flash","totals":{"uncachedInputTokens":100,"cachedInputTokens":200,"cacheCreationTokens":300,"outputTokens":400},"costUsd":1.25},{"model":"deepseek-flash","totals":{"outputTokens":100},"costUsd":0.25}]}"#.utf8)
+        let parsed = T3CLIParser.parseTokens(tokens)
+        XCTAssertEqual(parsed.todayCostUsd, 1.5)
+        XCTAssertEqual(parsed.topModels.first?.name, "DS-FLASH")
+        XCTAssertEqual(parsed.topModels.first?.totalTokens, 1100)
+    }
+
+    func testParsesAndSummarizesThreads() throws {
+        let data = Data(#"[{"threadId":"a","status":"waiting","title":"Need approval"},{"threadId":"a","status":"running","title":"duplicate"},{"threadId":"b","status":"failed","settled":true},{"threadId":"c","status":"queued","title":"Build"}]"#.utf8)
+        let entries = T3CLIParser.parseThreads(data)
+        XCTAssertEqual(entries.count, 3)
+        let summary = T3CLIParser.summarizeThreads(entries)
+        XCTAssertEqual(summary.waiting, 1)
+        XCTAssertEqual(summary.running, 1)
+        XCTAssertEqual(summary.failed, 0)
+        XCTAssertEqual(summary.waitingTitle, "NEED APPROVAL")
+    }
+
+    func testServerMessageTelemetryEncodingAndOmittingNilT3() throws {
+        let sys = SystemMetrics(cpuPercent: 35, memPercent: 82, memUsedGB: 13.1, memTotalGB: 16.0, swapUsedGB: 4.5, diskPercent: 91, diskFreeGB: 46.0)
+        let withoutT3 = try ServerMessage.telemetry(TelemetryPayload(system: sys, t3: nil)).data()
+        let obj1 = try XCTUnwrap(JSONSerialization.jsonObject(with: withoutT3) as? [String: Any])
+        XCTAssertEqual(obj1["v"] as? Int, 1)
+        XCTAssertEqual(obj1["type"] as? String, "telemetry")
+        XCTAssertNil(obj1["t3"])
+        XCTAssertEqual((obj1["system"] as? [String: Any])?["memTotalGB"] as? Double, 16.0)
+
+        let t3 = T3Metrics(available: true, runningThreads: 1, waitingThreads: 2, failedThreads: 0, waitingTitle: "APPROVE", quotas: [T3QuotaWindow(label: "WK", remainingPercent: 4)], todayCostUsd: 12.5, topModels: [T3ModelUsage(name: "NEON", totalTokens: 5_000_000, costUsd: 12.5)])
+        let withT3 = try ServerMessage.telemetry(TelemetryPayload(system: sys, t3: t3)).data()
+        let obj2 = try XCTUnwrap(JSONSerialization.jsonObject(with: withT3) as? [String: Any])
+        XCTAssertNotNil(obj2["t3"])
+    }
+
+    func testSystemMetricsCollectorSanity() {
+        // Verify Mach CPU_STATE tuple order: (user=0, system=1, idle=2, nice=3).
+        XCTAssertEqual(SystemMetricsCollector.cpuPercent(from: (100, 50, 1000, 0), to: (120, 60, 1070, 0)), 30)
+        XCTAssertEqual(SystemMetricsCollector.cpuPercent(from: (10, 10, 100, 0), to: (10, 10, 200, 0)), 0)
+        let collector = SystemMetricsCollector()
+        let first = collector.sample()
+        XCTAssertGreaterThan(first.memTotalGB, 0)
+        XCTAssertTrue((0...100).contains(first.cpuPercent))
+        XCTAssertTrue((0...100).contains(first.memPercent))
+        XCTAssertTrue((0...100).contains(first.diskPercent))
+        XCTAssertGreaterThanOrEqual(first.swapUsedGB, 0)
+    }
+
+    func testTelemetryPollerConnectedOnlyPartialAvailabilityAndResend() {
+        final class Box: @unchecked Sendable {
+            let lock = NSLock()
+            var payloads = [TelemetryPayload]()
+            var calls = 0
+        }
+        let box = Box()
+        let sys = SystemMetrics(cpuPercent: 25, memPercent: 70, memUsedGB: 11.2, memTotalGB: 16.0, swapUsedGB: 0.5, diskPercent: 80, diskFreeGB: 90.0)
+        let limitsJSON = Data(#"{"accounts":[{"limits":{"windows":[{"kind":"weekly","label":"Weekly","remainingPercent":8}]}}]}"#.utf8)
+        let poller = TelemetryPoller(
+            sampleSystem: { sys },
+            projectsProvider: { [] },
+            t3PathProvider: { "/fake/t3" },
+            commandRunner: { _, args in
+                box.lock.withLock { box.calls += 1 }
+                // limits succeeds, tokens fails -> partial availability must expose quotas without fake tokens
+                if args == ["usage", "limits"] { return limitsJSON }
+                return nil
+            },
+            onTelemetry: { payload in
+                box.lock.withLock { box.payloads.append(payload) }
+            }
+        )
+        // Not connected: zero polling and zero callbacks.
+        usleep(50_000)
+        XCTAssertEqual(box.lock.withLock { box.calls }, 0)
+        XCTAssertTrue(box.lock.withLock { box.payloads.isEmpty })
+
+        // Connect: emits system immediately, then partial T3 with quotas only.
+        poller.setConnected(true)
+        usleep(120_000)
+        let payloads = box.lock.withLock { box.payloads }
+        XCTAssertGreaterThanOrEqual(payloads.count, 2)
+        XCTAssertNil(payloads.first?.t3)
+        XCTAssertEqual(payloads.last?.t3?.quotas, [T3QuotaWindow(label: "WK", remainingPercent: 8)])
+        XCTAssertEqual(payloads.last?.t3?.topModels, [])
+        XCTAssertEqual(payloads.last?.t3?.todayCostUsd, 0)
+
+        // Resend delivers latest cached snapshot to a taking-over client.
+        let beforeResend = payloads.count
+        poller.resendCurrent()
+        usleep(60_000)
+        XCTAssertEqual(box.lock.withLock { box.payloads.count }, beforeResend + 1)
+
+        // Disconnect stops further emissions.
+        poller.setConnected(false)
+        poller.stop()
+    }
+}
+
 final class ConfigTests: XCTestCase {
     func testCLIFlagParsing() throws {
-        let config = try MagicPadConfig(arguments: ["--port", "9000", "--host", "127.0.0.1", "--rotate-token", "--no-qr"])
+        let config = try MagicPadConfig(arguments: ["--port", "9000", "--host", "127.0.0.1", "--rotate-token", "--no-qr", "--no-telemetry"])
         XCTAssertEqual(config.port, 9000)
         XCTAssertEqual(config.host, "127.0.0.1")
         XCTAssertTrue(config.rotateToken)
         XCTAssertTrue(config.noQR)
+        XCTAssertTrue(config.noTelemetry)
     }
 
     func testConstantTimeEquals() {

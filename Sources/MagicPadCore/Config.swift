@@ -8,6 +8,7 @@ public struct MagicPadConfig: Sendable, Equatable {
     public var rotateToken = false
     public var noQR = false
     public var noMenuBar = false
+    public var noTelemetry = false
     public var help = false
     
     public init(arguments: [String] = Array(CommandLine.arguments.dropFirst())) throws {
@@ -23,6 +24,7 @@ public struct MagicPadConfig: Sendable, Equatable {
             case "--rotate-token": rotateToken = true; i += 1
             case "--no-qr": noQR = true; i += 1
             case "--no-menubar": noMenuBar = true; i += 1
+            case "--no-telemetry": noTelemetry = true; i += 1
             case "--help", "-h": help = true; i += 1
             default: throw ConfigError.unknownOption(arguments[i])
             }

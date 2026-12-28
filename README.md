@@ -20,7 +20,7 @@ On Kindle Oasis 2, MagicPad also transforms the matte 300 PPI e-ink screen into 
   - Consecutive single / double / triple-click state tracking and private `CGEventSource` modifier isolation (no stuck modifier keys).
 - **Kindle Oasis 2 appliance mode**:
   - Uses the 7" matte capacitive screen (`cyttsp5_mt`) + both physical page-turn buttons (`gpio-keys`) for physical Left Click / Hold-to-Drag and Right Click.
-  - Orientation-aware 300 PPI e-ink desk clock (updates flashlessly every minute) with pixel-aligned bottom shortcut bar (`MISSION` / `< SPACE` / `SPACE >` / `APPS`).
+  - Orientation-aware 300 PPI e-ink desk clock (updates flashlessly every minute) with live Mac resource telemetry (CPU, Activity Monitor–aligned Memory/Swap, Finder-aligned Disk with high-usage alert pills), optional official `t3` CLI quota/model usage & thread radar, and pixel-aligned bottom shortcut bar (`MISSION` / `< SPACE` / `SPACE >` / `APPS`).
   - Pauses Kindle's native status bar (`pillow` / `awesome`) and auto-sleep while active, restoring both cleanly on exit.
   - Connects over wired USBNetwork (`192.168.15.244` → `192.168.15.201:8765`) for ~1.5 ms latency and continuous charging.
 - **Native macOS menu bar status app**:
@@ -95,6 +95,7 @@ rm -rf ~/Applications/MagicPad.app
 | `--rotate-token` | `false` | Regenerate `~/.config/magicpad/token` |
 | `--no-qr` | `false` | Skip printing the terminal QR code |
 | `--no-menubar` | `false` | Run headless without the macOS menu bar icon |
+| `--no-telemetry` | `false` | Disable Mac system resource & optional T3 Code CLI telemetry |
 | `--help`, `-h` | — | Print usage |
 
 ---
@@ -177,7 +178,7 @@ chmod +x scripts/deploy-kindle.sh
 
 ## Development & Testing
 
-Run the macOS Swift test suite (34 tests covering RFC 6455 framing, Origin validation, protocol bounds, explicit `dragStart` click states, multi-display clamping, pointer physics, QR rendering, and session lease arbitration):
+Run the macOS Swift test suite (39 tests covering RFC 6455 framing, Origin validation, protocol bounds, explicit `dragStart` click states, telemetry parsing & polling, multi-display clamping, pointer physics, QR rendering, and session lease arbitration):
 
 ```bash
 swift test

@@ -68,6 +68,7 @@ func main() {
 		stats = NewStatsTracker(os.Stderr)
 	}
 	ws.SetLinkCallback(display.LinkStatus)
+	ws.SetTelemetryCallback(display.SetTelemetry)
 	eng := NewGestureEngine(messageSender{ws})
 	eng.SetRotation(*rotate)
 	eng.SetScale(*scale)

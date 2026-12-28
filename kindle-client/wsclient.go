@@ -64,6 +64,43 @@ func ParseTargets(spec string, defaultPort int) []Target {
 	return out
 }
 
+type SystemMetrics struct {
+	CPUPercent  int     `json:"cpuPercent"`
+	MemPercent  int     `json:"memPercent"`
+	MemUsedGB   float64 `json:"memUsedGB"`
+	MemTotalGB  float64 `json:"memTotalGB"`
+	SwapUsedGB  float64 `json:"swapUsedGB"`
+	DiskPercent int     `json:"diskPercent"`
+	DiskFreeGB  float64 `json:"diskFreeGB"`
+}
+
+type T3QuotaWindow struct {
+	Label            string `json:"label"`
+	RemainingPercent int    `json:"remainingPercent"`
+}
+
+type T3ModelUsage struct {
+	Name        string  `json:"name"`
+	TotalTokens int64   `json:"totalTokens"`
+	CostUSD     float64 `json:"costUsd"`
+}
+
+type T3Metrics struct {
+	Available      bool            `json:"available"`
+	RunningThreads int             `json:"runningThreads"`
+	WaitingThreads int             `json:"waitingThreads"`
+	FailedThreads  int             `json:"failedThreads"`
+	WaitingTitle   *string         `json:"waitingTitle"`
+	Quotas         []T3QuotaWindow `json:"quotas"`
+	TodayCostUSD   float64         `json:"todayCostUsd"`
+	TopModels      []T3ModelUsage  `json:"topModels"`
+}
+
+type Telemetry struct {
+	System SystemMetrics `json:"system"`
+	T3     *T3Metrics    `json:"t3"`
+}
+
 type WSClient struct {
 	targets    []Target
 	activeIdx  int
@@ -74,14 +111,16 @@ type WSClient struct {
 	closed     bool
 	status     func(bool)
 	linkStatus func(bool, string)
+	telemetry  func(Telemetry)
 	senderMu   sync.Mutex
 }
 
 func NewWSClient(host string, port int, token string) *WSClient {
 	return &WSClient{targets: ParseTargets(host, port), token: token}
 }
-func (c *WSClient) SetStatusCallback(f func(bool))          { c.status = f }
-func (c *WSClient) SetLinkCallback(f func(bool, string))    { c.linkStatus = f }
+func (c *WSClient) SetStatusCallback(f func(bool))         { c.status = f }
+func (c *WSClient) SetLinkCallback(f func(bool, string))   { c.linkStatus = f }
+func (c *WSClient) SetTelemetryCallback(f func(Telemetry)) { c.telemetry = f }
 func (c *WSClient) ActiveTarget() Target {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -380,6 +419,12 @@ func (c *WSClient) ReadLoop() error {
 				Reason string `json:"reason"`
 			}
 			if json.Unmarshal(p, &msg) == nil {
+				if msg.Type == "telemetry" {
+					var telemetry Telemetry
+					if json.Unmarshal(p, &telemetry) == nil && c.telemetry != nil {
+						c.telemetry(telemetry)
+					}
+				}
 				if msg.Type == "authError" {
 					return errors.New(msg.Reason)
 				}

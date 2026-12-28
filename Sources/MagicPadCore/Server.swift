@@ -87,6 +87,12 @@ public final class SessionController: @unchecked Sendable {
         }
     }
 
+    public func sendTelemetry(_ payload: TelemetryPayload) {
+        queue.async {
+            self.holder?.send(.telemetry(payload))
+        }
+    }
+
     public func heartbeat() {
         queue.async {
             let granted = self.input.isAccessibilityGranted(prompt: false)
@@ -149,19 +155,27 @@ extension SessionController.Client {
     public func didAuthenticate() {}
 }
 
+private final class TelemetrySinkBox: @unchecked Sendable {
+    weak var sessions: SessionController?
+    var onTelemetry: (@Sendable (TelemetryPayload) -> Void)?
+}
+
 public final class MagicPadServer: @unchecked Sendable {
     private let listener: NWListener
     private let port: UInt16
     private let queue = DispatchQueue(label: "magicpad.server")
     private let sessions: SessionController
     private let webRoot: URL
+    private let telemetryPoller: TelemetryPoller?
+    private let telemetrySinkBox: TelemetrySinkBox?
     private var watchdog: DispatchSourceTimer?
 
     public init(
         config: MagicPadConfig,
         token: String,
         inputEngine: InputInjecting = CGInputEngine(),
-        onStateChange: (@Sendable (SessionSnapshot) -> Void)? = nil
+        onStateChange: (@Sendable (SessionSnapshot) -> Void)? = nil,
+        onTelemetry: (@Sendable (TelemetryPayload) -> Void)? = nil
     ) throws {
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
@@ -175,7 +189,24 @@ public final class MagicPadServer: @unchecked Sendable {
         } else {
             listener = try NWListener(using: parameters, on: port)
         }
-        sessions = SessionController(token: token, input: inputEngine, onStateChange: onStateChange)
+        let sinkBox = TelemetrySinkBox()
+        let poller: TelemetryPoller? = config.noTelemetry ? nil : TelemetryPoller { [weak sinkBox] payload in
+            sinkBox?.sessions?.sendTelemetry(payload)
+            sinkBox?.onTelemetry?(payload)
+        }
+        sessions = SessionController(token: token, input: inputEngine, onStateChange: { snapshot in
+            onStateChange?(snapshot)
+            if snapshot.connected {
+                poller?.setConnected(true)
+                poller?.resendCurrent()
+            } else {
+                poller?.setConnected(false)
+            }
+        })
+        sinkBox.sessions = sessions
+        sinkBox.onTelemetry = onTelemetry
+        telemetryPoller = poller
+        telemetrySinkBox = poller == nil ? nil : sinkBox
         webRoot = Bundle.module.url(forResource: "Web", withExtension: nil) ?? Bundle.module.resourceURL!.appendingPathComponent("Web")
         listener.newConnectionHandler = { [weak self] connection in self?.accept(connection) }
     }
@@ -194,6 +225,7 @@ public final class MagicPadServer: @unchecked Sendable {
         watchdog = nil
         listener.cancel()
         sessions.stop()
+        telemetryPoller?.stop()
     }
 
     private func accept(_ connection: NWConnection) {

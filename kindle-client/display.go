@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"image"
 	"image/color"
@@ -32,6 +33,7 @@ var glyphs = map[rune][7]uint8{
 	'3': {30, 1, 1, 14, 1, 1, 30}, '4': {2, 6, 10, 18, 31, 2, 2}, '5': {31, 16, 16, 30, 1, 1, 30},
 	'6': {14, 16, 16, 30, 17, 17, 14}, '7': {31, 1, 2, 4, 8, 8, 8}, '8': {14, 17, 17, 14, 17, 17, 14},
 	'9': {14, 17, 17, 15, 1, 1, 14},
+	'%': {25, 25, 2, 4, 8, 19, 19}, '[': {14, 8, 8, 8, 8, 8, 14}, ']': {14, 2, 2, 2, 2, 2, 14}, '$': {4, 15, 20, 14, 5, 30, 4}, '+': {0, 4, 4, 31, 4, 4, 0}, '_': {0, 0, 0, 0, 0, 0, 31}, ',': {0, 0, 0, 0, 0, 12, 8}, '|': {4, 4, 4, 4, 4, 4, 4}, '!': {4, 4, 4, 4, 4, 0, 4}, '~': {0, 0, 13, 18, 0, 0, 0}, '·': {0, 0, 12, 12, 0, 0, 0},
 }
 
 // Segment bitmasks: bit0=top(a), bit1=topRight(b), bit2=botRight(c),
@@ -69,6 +71,7 @@ type Display struct {
 	doneCh     chan struct{}
 	started    bool
 	stopped    bool
+	telemetry  *Telemetry
 }
 
 func NewDisplay(enabled bool) *Display {
@@ -250,10 +253,10 @@ func RenderUIImage(path string, rotate int, connected bool, threeMode string) er
 // RenderUIImageAt renders a raw 1264x1680 grayscale PNG with a centered
 // minimalist desk clock and pixel-aligned bottom shortcut bar.
 func RenderUIImageAt(path string, rotate int, connected bool, threeMode string, now time.Time) error {
-	return renderUIImageWithLink(path, rotate, connected, "", LightLow.Label(), threeMode, now)
+	return renderUIImageWithLink(path, rotate, connected, "", LightLow.Label(), threeMode, nil, now)
 }
 
-func renderUIImageWithLink(path string, rotate int, connected bool, linkLabel string, lightLabel string, threeMode string, now time.Time) error {
+func renderUIImageWithLink(path string, rotate int, connected bool, linkLabel string, lightLabel string, threeMode string, telemetry *Telemetry, now time.Time) error {
 	img := image.NewGray(image.Rect(0, 0, RawWidth, RawHeight))
 	for i := range img.Pix {
 		img.Pix[i] = 255
@@ -308,6 +311,13 @@ func renderUIImageWithLink(path string, rotate int, connected bool, linkLabel st
 	totalClockW := 4*dw + 2*gap + colonW + 2*26
 	clockX := (w - totalClockW) / 2
 	clockY := padCenterY - dh/2 - 36
+	if telemetry != nil {
+		if w >= 1400 {
+			clockY -= 80
+		} else {
+			clockY -= 60
+		}
+	}
 
 	hour := now.Hour()
 	minute := now.Minute()
@@ -328,7 +338,26 @@ func renderUIImageWithLink(path string, rotate int, connected bool, linkLabel st
 	// Clean date + weekday line underneath clock
 	weekdays := [...]string{"SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"}
 	dateStr := fmt.Sprintf("%04d-%02d-%02d   %s", now.Year(), int(now.Month()), now.Day(), weekdays[int(now.Weekday())])
-	drawCentered(img, dateStr, 0, w, clockY+dh+54, 4, rotate, 90)
+	dateY := clockY + dh + 54
+	drawCentered(img, dateStr, 0, w, dateY, 4, rotate, 90)
+
+	if telemetry != nil {
+		scale := 2
+		rowPitch := 40
+		if w >= 1400 {
+			scale = 3
+			rowPitch = 52
+		}
+		telemetryY := dateY + 62
+		rows := telemetryRows(*telemetry, w)
+		for i, row := range rows {
+			y := telemetryY + i*rowPitch
+			if y+7*scale+12 >= barY-54 {
+				break
+			}
+			drawTelemetryRow(img, row, w, y, scale, rotate)
+		}
+	}
 
 	// Quiet bottom gesture legend
 	drawCentered(img, "GRAB: APPS   3F: SPACES   KEYS: L(DRAG)/R   HOLD BOTH: EXIT", 0, w, barY-46, 2, rotate, 150)
@@ -360,17 +389,106 @@ func renderUIImageWithLink(path string, rotate int, connected bool, linkLabel st
 	return os.Rename(tmpPath, path)
 }
 
+type telemetrySegment struct {
+	text     string
+	inverted bool
+}
+
+func telemetryRows(t Telemetry, width int) [][]telemetrySegment {
+	rows := [][]telemetrySegment{{{fmt.Sprintf("CPU %d%%", t.System.CPUPercent), false}, {fmt.Sprintf("MEM %d%% %.1f/%.1fG", t.System.MemPercent, t.System.MemUsedGB, t.System.MemTotalGB), t.System.MemPercent >= 85}}}
+	if t.System.SwapUsedGB >= 1 {
+		rows[0] = append(rows[0], telemetrySegment{fmt.Sprintf("SWP %.1fG", t.System.SwapUsedGB), t.System.SwapUsedGB >= 4.0})
+	}
+	rows[0] = append(rows[0], telemetrySegment{fmt.Sprintf("DISK %d%% %.1fG FREE", t.System.DiskPercent, t.System.DiskFreeGB), t.System.DiskFreeGB < 20 || t.System.DiskPercent >= 90})
+	if t.T3 != nil && t.T3.Available {
+		row := []telemetrySegment{}
+		if t.T3.RunningThreads > 0 {
+			row = append(row, telemetrySegment{fmt.Sprintf("T3 %d RUN", t.T3.RunningThreads), false})
+		}
+		if t.T3.WaitingThreads > 0 {
+			row = append(row, telemetrySegment{fmt.Sprintf("%d WAIT", t.T3.WaitingThreads), true})
+		}
+		if t.T3.FailedThreads > 0 {
+			row = append(row, telemetrySegment{fmt.Sprintf("%d FAIL", t.T3.FailedThreads), true})
+		}
+		for _, quota := range t.T3.Quotas {
+			row = append(row, telemetrySegment{fmt.Sprintf("%s:%d%%", quota.Label, quota.RemainingPercent), quota.RemainingPercent <= 15})
+		}
+		if len(row) > 0 {
+			rows = append(rows, row)
+		}
+	}
+	if t.T3 != nil && len(t.T3.TopModels) > 0 {
+		row := []telemetrySegment{{fmt.Sprintf("TODAY $%.2f", t.T3.TodayCostUSD), false}}
+		for _, model := range t.T3.TopModels {
+			row = append(row, telemetrySegment{fmt.Sprintf("%s %s", model.Name, formatTokens(model.TotalTokens)), false})
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+func formatTokens(tokens int64) string {
+	if tokens >= 1_000_000 {
+		return fmt.Sprintf("%.1fM", float64(tokens)/1_000_000)
+	}
+	return fmt.Sprintf("%.0fK", float64(tokens)/1_000)
+}
+
+func drawTelemetryRow(img *image.Gray, row []telemetrySegment, width, y, scale, rotate int) {
+	padX := 6 * scale / 2
+	if padX < 6 {
+		padX = 6
+	}
+	gap := 14 * scale / 2
+	maxWidth := width - 72
+	// Measure which segments fit so the rendered subset is truly centered.
+	fitted := make([]telemetrySegment, 0, len(row))
+	fittedWidths := make([]int, 0, len(row))
+	totalW := 0
+	for _, segment := range row {
+		segW := len([]rune(segment.text))*6*scale + padX*2
+		nextW := segW
+		if len(fitted) > 0 {
+			nextW += gap
+		}
+		if totalW+nextW > maxWidth && len(fitted) > 0 {
+			break
+		}
+		fitted = append(fitted, segment)
+		fittedWidths = append(fittedWidths, segW)
+		totalW += nextW
+	}
+	x := (width - totalW) / 2
+	pillH := 7*scale + 12
+	for i, segment := range fitted {
+		segW := fittedWidths[i]
+		if segment.inverted {
+			fillRoundedRect(img, x, y-6, segW, pillH, 6, rotate, 30)
+		}
+		drawText(img, segment.text, x+padX, y, scale, rotate, segment.invertedColor())
+		x += segW + gap
+	}
+}
+
+func (s telemetrySegment) invertedColor() uint8 {
+	if s.inverted {
+		return 245
+	}
+	return 45
+}
+
 func (d *Display) renderSync(full bool, now time.Time) {
 	if !d.enabled {
 		return
 	}
 	d.mu.Lock()
-	rotate, status, linkLabel, lightLabel, three, loc := d.rotate, d.status, d.linkLabel, d.lightLabel, d.three, d.loc
+	rotate, status, linkLabel, lightLabel, three, loc, telemetry := d.rotate, d.status, d.linkLabel, d.lightLabel, d.three, d.loc, d.telemetry
 	d.mu.Unlock()
 	if loc == nil {
 		loc = time.Local
 	}
-	if err := renderUIImageWithLink(uiPNGPath, rotate, status, linkLabel, lightLabel, three, now.In(loc)); err != nil {
+	if err := renderUIImageWithLink(uiPNGPath, rotate, status, linkLabel, lightLabel, three, telemetry, now.In(loc)); err != nil {
 		return
 	}
 	args := []string{"-q"}
@@ -454,7 +572,11 @@ func (d *Display) Status(connected bool) {
 
 func (d *Display) LinkStatus(connected bool, label string) {
 	d.mu.Lock()
-	if d.status == connected && d.linkLabel == label {
+	telemetryCleared := !connected && d.telemetry != nil
+	if !connected {
+		d.telemetry = nil
+	}
+	if d.status == connected && d.linkLabel == label && !telemetryCleared {
 		d.mu.Unlock()
 		return
 	}
@@ -462,6 +584,28 @@ func (d *Display) LinkStatus(connected bool, label string) {
 	d.linkLabel = label
 	d.mu.Unlock()
 	d.enqueue(renderRequest{full: false, now: time.Now()})
+}
+
+func (d *Display) SetTelemetry(t Telemetry) {
+	d.mu.Lock()
+	if !d.status {
+		d.mu.Unlock()
+		return
+	}
+	changed := d.telemetry == nil || !telemetryEqual(*d.telemetry, t)
+	tCopy := t
+	d.telemetry = &tCopy
+	started := d.started
+	d.mu.Unlock()
+	if changed && started {
+		d.enqueue(renderRequest{full: false, now: time.Now()})
+	}
+}
+
+func telemetryEqual(a, b Telemetry) bool {
+	ab, _ := json.Marshal(a)
+	bb, _ := json.Marshal(b)
+	return string(ab) == string(bb)
 }
 
 func (d *Display) RefreshClock(now time.Time) {

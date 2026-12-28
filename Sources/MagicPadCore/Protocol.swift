@@ -11,12 +11,63 @@ public enum MouseButton: String, Codable, Sendable { case left, right, middle }
 public enum PinchDirection: String, Codable, Sendable { case `in`, out }
 public enum GestureName: String, Codable, Sendable { case missionControl, appExpose, spaceLeft, spaceRight, showDesktop, launchpad }
 public enum KeyModifier: String, Codable, Sendable { case cmd, ctrl, opt, shift }
+public struct SystemMetrics: Codable, Equatable, Sendable {
+    public let cpuPercent: Int
+    public let memPercent: Int
+    public let memUsedGB: Double
+    public let memTotalGB: Double
+    public let swapUsedGB: Double
+    public let diskPercent: Int
+    public let diskFreeGB: Double
+
+    public init(cpuPercent: Int, memPercent: Int, memUsedGB: Double, memTotalGB: Double, swapUsedGB: Double, diskPercent: Int, diskFreeGB: Double) {
+        self.cpuPercent = cpuPercent; self.memPercent = memPercent; self.memUsedGB = memUsedGB; self.memTotalGB = memTotalGB
+        self.swapUsedGB = swapUsedGB; self.diskPercent = diskPercent; self.diskFreeGB = diskFreeGB
+    }
+}
+
+public struct T3QuotaWindow: Codable, Equatable, Sendable {
+    public let label: String
+    public let remainingPercent: Int
+    public init(label: String, remainingPercent: Int) { self.label = label; self.remainingPercent = remainingPercent }
+}
+
+public struct T3ModelUsage: Codable, Equatable, Sendable {
+    public let name: String
+    public let totalTokens: Int64
+    public let costUsd: Double
+    public init(name: String, totalTokens: Int64, costUsd: Double) { self.name = name; self.totalTokens = totalTokens; self.costUsd = costUsd }
+}
+
+public struct T3Metrics: Codable, Equatable, Sendable {
+    public let available: Bool
+    public let runningThreads: Int
+    public let waitingThreads: Int
+    public let failedThreads: Int
+    public let waitingTitle: String?
+    public let quotas: [T3QuotaWindow]
+    public let todayCostUsd: Double
+    public let topModels: [T3ModelUsage]
+
+    public init(available: Bool, runningThreads: Int, waitingThreads: Int, failedThreads: Int, waitingTitle: String?, quotas: [T3QuotaWindow], todayCostUsd: Double, topModels: [T3ModelUsage]) {
+        self.available = available; self.runningThreads = runningThreads; self.waitingThreads = waitingThreads; self.failedThreads = failedThreads
+        self.waitingTitle = waitingTitle; self.quotas = quotas; self.todayCostUsd = todayCostUsd; self.topModels = topModels
+    }
+}
+
+public struct TelemetryPayload: Codable, Equatable, Sendable {
+    public let system: SystemMetrics
+    public let t3: T3Metrics?
+    public init(system: SystemMetrics, t3: T3Metrics? = nil) { self.system = system; self.t3 = t3 }
+}
+
 public enum ServerMessage: Equatable, Sendable {
     case authOk(accessibilityGranted: Bool, hostName: String), authError(reason: String), pong(ts: Double)
     case status(accessibilityGranted: Bool, message: String?), replaced(reason: String), error(message: String)
+    case telemetry(TelemetryPayload)
     public func data() throws -> Data { try JSONEncoder().encode(Envelope(server: self)) }
 }
-private struct Envelope: Codable { var v = 1; var type: String; var token: String?; var ts: Double?; var dx: Double?; var dy: Double?; var dt: Double?; var button: String?; var count: Int?; var vx: Double?; var vy: Double?; var direction: String?; var name: String?; var value: String?; var key: String?; var modifiers: [String]?; var sensitivity: Double?; var naturalScroll: Bool?; var scrollSpeed: Double?; var accessibilityGranted: Bool?; var hostName: String?; var reason: String?; var message: String?
+private struct Envelope: Codable { var v = 1; var type: String; var token: String?; var ts: Double?; var dx: Double?; var dy: Double?; var dt: Double?; var button: String?; var count: Int?; var vx: Double?; var vy: Double?; var direction: String?; var name: String?; var value: String?; var key: String?; var modifiers: [String]?; var sensitivity: Double?; var naturalScroll: Bool?; var scrollSpeed: Double?; var accessibilityGranted: Bool?; var hostName: String?; var reason: String?; var message: String?; var system: SystemMetrics?; var t3: T3Metrics?
     init(server: ServerMessage) {
         switch server {
         case .authOk(let a, let h): type = "authOk"; accessibilityGranted = a; hostName = h
@@ -25,6 +76,7 @@ private struct Envelope: Codable { var v = 1; var type: String; var token: Strin
         case .status(let a, let m): type = "status"; accessibilityGranted = a; message = m
         case .replaced(let r): type = "replaced"; reason = r
         case .error(let m): type = "error"; message = m
+        case .telemetry(let payload): type = "telemetry"; system = payload.system; t3 = payload.t3
         }
     }
 }
