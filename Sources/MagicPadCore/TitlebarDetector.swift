@@ -1,9 +1,29 @@
+import AppKit
 import Foundation
 import CoreGraphics
 import ApplicationServices
 
+public struct WindowDragTarget: @unchecked Sendable {
+    public let axWindow: AXUIElement?
+    public let origin: CGPoint
+    public let pid: pid_t?
+
+    public init(axWindow: AXUIElement? = nil, origin: CGPoint = .zero, pid: pid_t? = nil) {
+        self.axWindow = axWindow
+        self.origin = origin
+        self.pid = pid
+    }
+}
+
 public protocol TitlebarDetecting: Sendable {
     func isOverDraggableTitlebar(at point: CGPoint) -> Bool
+    func draggableWindowTarget(at point: CGPoint) -> WindowDragTarget?
+}
+
+public extension TitlebarDetecting {
+    func draggableWindowTarget(at point: CGPoint) -> WindowDragTarget? {
+        isOverDraggableTitlebar(at: point) ? WindowDragTarget() : nil
+    }
 }
 
 public enum TitlebarDetector {
@@ -66,9 +86,14 @@ public final class AXTitlebarDetector: TitlebarDetecting, @unchecked Sendable {
     }
 
     public func isOverDraggableTitlebar(at point: CGPoint) -> Bool {
+        draggableWindowTarget(at: point) != nil
+    }
+
+    public func draggableWindowTarget(at point: CGPoint) -> WindowDragTarget? {
         // CGWindowList is fast and still identifies Electron/Chromium windows
         // when their accessibility tree does not expose AXWindow consistently.
-        let cgWindowFrame = frontmostWindowFrame(containing: point)
+        let cgWindow = frontmostWindow(containing: point)
+        let cgWindowFrame = cgWindow?.frame
 
         var hitRole: String?
         var hitSubrole: String?
@@ -119,29 +144,71 @@ public final class AXTitlebarDetector: TitlebarDetecting, @unchecked Sendable {
             isFullScreen = (attribute(axWindow, "AXFullScreen" as CFString) as? NSNumber)?.boolValue ?? false
         }
 
-        return TitlebarDetector.shouldDragWindow(
+        let resolvedFrame = axWindowFrame ?? cgWindowFrame
+        guard TitlebarDetector.shouldDragWindow(
             point: point,
             hitRole: hitRole,
             hitSubrole: hitSubrole,
             ancestorRoles: ancestorRoles,
-            windowFrame: axWindowFrame ?? cgWindowFrame,
+            windowFrame: resolvedFrame,
             windowSubrole: windowSubrole ?? (hitRole == "AXDesktop" ? "AXDesktop" : nil),
             isFullScreen: isFullScreen,
             displayBounds: activeDisplayBounds()
-        )
+        ) else {
+            return nil
+        }
+
+        // Resolve the AppKit NSWindow AX handle (works even on Electron/T3 Code where
+        // `-webkit-app-region: no-drag` blocks synthetic left-mouse dragging).
+        let targetWindow = axWindow ?? cgWindow.flatMap { findAXWindow(pid: $0.pid, matching: $0.frame) }
+        if let targetWindow {
+            AXUIElementSetMessagingTimeout(targetWindow, 0.03)
+            var settable = DarwinBoolean(false)
+            if AXUIElementIsAttributeSettable(targetWindow, kAXPositionAttribute as CFString, &settable) == .success,
+               settable.boolValue,
+               let origin = cgPoint(attribute(targetWindow, kAXPositionAttribute as CFString)) ?? resolvedFrame?.origin {
+                return WindowDragTarget(axWindow: targetWindow, origin: origin, pid: cgWindow?.pid)
+            }
+        }
+        return WindowDragTarget(axWindow: nil, origin: resolvedFrame?.origin ?? .zero, pid: cgWindow?.pid)
     }
 
-    private func frontmostWindowFrame(containing point: CGPoint) -> CGRect? {
+    private func findAXWindow(pid: pid_t, matching targetFrame: CGRect) -> AXUIElement? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, messagingTimeout)
+        guard let raw = attribute(app, kAXWindowsAttribute as CFString),
+              let windows = raw as? [AXUIElement], !windows.isEmpty else {
+            return nil
+        }
+        var best: (window: AXUIElement, score: CGFloat)?
+        for window in windows {
+            AXUIElementSetMessagingTimeout(window, 0.03)
+            guard let pos = cgPoint(attribute(window, kAXPositionAttribute as CFString)),
+                  let size = cgSize(attribute(window, kAXSizeAttribute as CFString)) else { continue }
+            let score = abs(pos.x - targetFrame.minX) + abs(pos.y - targetFrame.minY)
+                + abs(size.width - targetFrame.width) + abs(size.height - targetFrame.height)
+            if best == nil || score < best!.score {
+                best = (window, score)
+            }
+        }
+        if let best, best.score <= 24 {
+            return best.window
+        }
+        return windows.count == 1 ? windows[0] : nil
+    }
+
+    private func frontmostWindow(containing point: CGPoint) -> (pid: pid_t, frame: CGRect)? {
         guard let windows = CGWindowListCopyWindowInfo(
             [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID
         ) as? [[String: Any]] else { return nil }
         for info in windows {
             guard let layer = info[kCGWindowLayer as String] as? NSNumber, layer.intValue == 0,
                   let alpha = info[kCGWindowAlpha as String] as? NSNumber, alpha.doubleValue > 0,
+                  let pidNum = info[kCGWindowOwnerPID as String] as? NSNumber,
                   let bounds = info[kCGWindowBounds as String] as? [String: Any],
                   let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary),
                   rect.contains(point) else { continue }
-            return rect
+            return (pid_t(pidNum.int32Value), rect)
         }
         return nil
     }

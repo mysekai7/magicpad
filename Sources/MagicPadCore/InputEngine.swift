@@ -103,8 +103,14 @@ public final class CGInputEngine: InputInjecting, @unchecked Sendable {
     private var clickCount = 0
     private var displayCache = [CGRect]()
     private var displayCacheAt = Date.distantPast
+    private struct AXWindowDrag {
+        let window: AXUIElement
+        var origin: CGPoint
+    }
+
     private let titlebarDetector: TitlebarDetecting
     private var scrollRoute = ScrollGestureRouter()
+    private var activeAXWindowDrag: AXWindowDrag?
 
     public init(titlebarDetector: TitlebarDetecting = AXTitlebarDetector()) {
         self.titlebarDetector = titlebarDetector
@@ -190,15 +196,25 @@ public final class CGInputEngine: InputInjecting, @unchecked Sendable {
         queue.async {
             self.cancelMomentum()
             guard let point = CGEvent(source: nil)?.location else { return }
+            let target = self.activeDrag == nil ? self.titlebarDetector.draggableWindowTarget(at: point) : nil
             let route = self.scrollRoute.scrollStart(
                 now: Date(),
-                activeDrag: self.activeDrag != nil,
-                isOverTitlebar: self.titlebarDetector.isOverDraggableTitlebar(at: point)
+                activeDrag: self.activeDrag != nil || self.activeAXWindowDrag != nil,
+                isOverTitlebar: target != nil
             )
             switch route {
             case .startWindowDrag:
                 self.scrollActive = false
-                self.startDrag(button: .left, clickState: 1)
+                if let target, let axWindow = target.axWindow {
+                    AXUIElementSetMessagingTimeout(axWindow, 0.03)
+                    AXUIElementPerformAction(axWindow, kAXRaiseAction as CFString)
+                    if let pid = target.pid {
+                        NSRunningApplication(processIdentifier: pid)?.activate()
+                    }
+                    self.activeAXWindowDrag = AXWindowDrag(window: axWindow, origin: target.origin)
+                } else {
+                    self.startDrag(button: .left, clickState: 1)
+                }
             case .startScroll:
                 self.scrollActive = true
                 self.hasSentScrollBegan = false
@@ -215,6 +231,18 @@ public final class CGInputEngine: InputInjecting, @unchecked Sendable {
         queue.async {
             switch self.scrollRoute.scrollMove(now: Date(), dx: dx, dy: dy) {
             case let .windowDragMove(x, y, dt):
+                if var axDrag = self.activeAXWindowDrag {
+                    let p = self.physics.apply(dx: x * 1.54, dy: y * 1.54, dt: dt, sensitivity: self.sensitivity)
+                    axDrag.origin.x += p.x
+                    axDrag.origin.y += p.y
+                    var nextOrigin = axDrag.origin
+                    if let value = AXValueCreate(.cgPoint, &nextOrigin) {
+                        AXUIElementSetAttributeValue(axDrag.window, kAXPositionAttribute as CFString, value)
+                    }
+                    self.activeAXWindowDrag = axDrag
+                    self.postMove(p, eventType: .mouseMoved)
+                    return
+                }
                 guard self.activeDrag != nil else { return }
                 let p = self.physics.apply(dx: x * 1.54, dy: y * 1.54, dt: dt, sensitivity: self.sensitivity)
                 self.postMove(p, eventType: .leftMouseDragged)
@@ -418,6 +446,7 @@ public final class CGInputEngine: InputInjecting, @unchecked Sendable {
 
     private func endDrag() {
         defer {
+            activeAXWindowDrag = nil
             activeDrag = nil
             activeDragClickState = 1
             if activeDragExplicitClickState {
