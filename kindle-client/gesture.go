@@ -272,6 +272,7 @@ func pairDist(m map[int]TouchPoint) float64 {
 	}
 	return math.Hypot(float64(a.X-b.X), float64(a.Y-b.Y))
 }
+
 const shortcutLightZone = 4
 
 func (g *GestureEngine) shortcutFor(m map[int]TouchPoint) (int, bool) {
@@ -424,6 +425,11 @@ func (g *GestureEngine) frame() {
 		g.update(now, current)
 		if g.mode == "threeDrag" && n < 3 {
 			g.send(Message{Type: "dragEnd"})
+			g.mode = "threeDone"
+			g.cooldown = true
+		}
+		if g.mode == "threeSmart" && n < 3 {
+			g.send(Message{Type: "threeEnd"})
 			g.mode = "threeDone"
 			g.cooldown = true
 		}
@@ -690,20 +696,17 @@ func (g *GestureEngine) update(now time.Time, current map[int]TouchPoint) {
 				g.send(Message{Type: "dragMove", DX: (cx - pcx) * g.scale, DY: (cy - pcy) * g.scale, DT: g.moveDT(now)})
 			}
 		}
-		if g.threeMode == "swipe" && g.mode == "" && travel > 110 {
-			g.mode = "swipe"
-			if math.Abs(dx) > math.Abs(dy) {
-				if dx < 0 {
-					g.send(Message{Type: "gesture", Name: "spaceRight"})
-				} else {
-					g.send(Message{Type: "gesture", Name: "spaceLeft"})
+		if g.threeMode == "swipe" {
+			if g.mode == "" && travel > 16 {
+				g.mode = "threeSmart"
+				g.send(Message{Type: "threeStart"})
+				g.send(Message{Type: "threeMove", DX: dx * g.scale, DY: dy * g.scale, DT: g.moveDT(now)})
+			} else if g.mode == "threeSmart" {
+				pcx, pcy := centroid(g.prev)
+				if cx != pcx || cy != pcy {
+					g.send(Message{Type: "threeMove", DX: (cx - pcx) * g.scale, DY: (cy - pcy) * g.scale, DT: g.moveDT(now)})
 				}
-			} else if dy < 0 {
-				g.send(Message{Type: "gesture", Name: "missionControl"})
-			} else {
-				g.send(Message{Type: "gesture", Name: "appExpose"})
 			}
-			g.cooldown = true
 		}
 	}
 }
@@ -743,12 +746,15 @@ func (g *GestureEngine) finish(now time.Time) {
 	if g.mode == "threeDrag" {
 		g.send(Message{Type: "dragEnd"})
 	}
+	if g.mode == "threeSmart" {
+		g.send(Message{Type: "threeEnd"})
+	}
 	if g.mode == "drag" {
 		g.send(Message{Type: "dragEnd"})
 	}
 	// A physDrag is owned by the physical button. Do not release it when a
 	// finger lifts; the button release below is the only dragEnd for it.
-	if g.mode == "pinch" || g.mode == "threeDrag" || g.mode == "swipe" || g.mode == "drag" {
+	if g.mode == "pinch" || g.mode == "threeDrag" || g.mode == "threeSmart" || g.mode == "swipe" || g.mode == "drag" {
 		g.cooldown = true
 	}
 	elapsed := now.Sub(g.started)

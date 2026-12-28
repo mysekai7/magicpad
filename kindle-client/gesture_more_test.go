@@ -42,13 +42,18 @@ func TestThreeFingerSwipe(t *testing.T) {
 	frame(g, 1, 2, 350, 400)
 	frame(g, 2, 3, 450, 400)
 	syncFrame(g)
-	found := false
-	for _, m := range r.m {
-		if m.Type == "gesture" && m.Name == "spaceRight" {
-			found = true
-		}
+	if len(r.m) != 2 || r.m[0].Type != "threeStart" || r.m[1].Type != "threeMove" || r.m[1].DX >= 0 {
+		t.Fatalf("smart swipe start/move=%+v", r.m)
 	}
-	if !found {
-		t.Fatalf("swipe=%+v", r.m)
+	lift(g, 0)
+	lift(g, 1)
+	lift(g, 2)
+	if len(r.m) != 3 || r.m[2].Type != "threeEnd" {
+		t.Fatalf("smart swipe end=%+v", r.m)
+	}
+	for _, m := range r.m {
+		if m.Type == "move" || m.Type == "scrollMove" {
+			t.Fatalf("stray cursor/scroll message=%+v", r.m)
+		}
 	}
 }

@@ -138,7 +138,7 @@ chmod +x scripts/deploy-kindle.sh
 | **2-finger tap** | Right click |
 | **Multi-finger grab (inward)** | Open macOS **Apps / Launchpad** (no accidental zoom; pass `--pinch zoom` to restore `⌘+`/`⌘-`) |
 | **Multi-finger spread (outward)** | Show Desktop |
-| **3-finger swipe** | Up: Mission Control · Down: App Exposé · Left/Right: Switch Spaces (macOS natural direction) |
+| **3-finger swipe** | Over a window titlebar/top toolbar: smart window drag · elsewhere: Up Mission Control · Down App Exposé · Left/Right Switch Spaces (macOS natural direction) |
 | **3-finger tap** | Middle click |
 | **Left physical button** | Physical Left Click / Double-Click / Hold + 1-finger move to drag |
 | **Right physical button** | Physical Right Click (`--right-btn missionControl` optional) |
@@ -180,7 +180,7 @@ chmod +x scripts/deploy-kindle.sh
 
 ## Development & Testing
 
-Run the macOS Swift test suite (39 tests covering RFC 6455 framing, Origin validation, protocol bounds, explicit `dragStart` click states, telemetry parsing & polling, multi-display clamping, pointer physics, QR rendering, and session lease arbitration):
+Run the macOS Swift test suite (45 tests covering RFC 6455 framing, Origin validation, protocol bounds, explicit `dragStart` click states, smart 3-finger titlebar drag & routing, telemetry parsing & polling, multi-display clamping, pointer physics, QR rendering, and session lease arbitration):
 
 ```bash
 swift test

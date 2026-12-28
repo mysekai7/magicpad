@@ -202,6 +202,8 @@
       scrollPts = [];
     } else if (mode === "drag" || mode === "threeDrag") {
       send({ type: "dragEnd" });
+    } else if (mode === "threeSmart") {
+      send({ type: "threeEnd" });
     }
   }
 
@@ -249,7 +251,7 @@
       lastMultiMoveAt = now;
       multiFingerCount = Math.max(multiFingerCount, down.size);
       multiMaxTravel = 0;
-      mode = down.size >= 4 ? "maybeSwipe" : (cfg.three === "drag" ? "maybeThreeDrag" : "maybeSwipe");
+      mode = down.size >= 4 ? "maybeSwipe" : (cfg.three === "drag" ? "maybeThreeDrag" : "maybeThreeSmart");
     }
     haptic();
   }
@@ -334,6 +336,18 @@
           lastMultiMoveAt = now;
           send({ type: "dragMove", dx, dy, dt });
         }
+      } else if (count === 3 && cfg.three !== "drag") {
+        if (mode === "maybeThreeSmart" && travel > 8) {
+          send({ type: "threeStart" });
+          mode = "threeSmart";
+          const dt = Math.max(0.004, Math.min(0.1, (now - lastMultiMoveAt) / 1000));
+          lastMultiMoveAt = now;
+          send({ type: "threeMove", dx: center.x - multiStart.x, dy: center.y - multiStart.y, dt });
+        } else if (mode === "threeSmart") {
+          const dt = Math.max(0.004, Math.min(0.1, (now - lastMultiMoveAt) / 1000));
+          lastMultiMoveAt = now;
+          send({ type: "threeMove", dx, dy, dt });
+        }
       } else if (mode === "maybeSwipe" && travel > 55) {
         emitSwipe(center.x - multiStart.x, center.y - multiStart.y);
       }
@@ -365,6 +379,9 @@
       if (mode === "threeDrag" && down.size < 3) {
         send({ type: "dragEnd" });
         mode = "cooldown";
+      } else if (mode === "threeSmart" && down.size < 3) {
+        send({ type: "threeEnd" });
+        mode = "cooldown";
       } else if (mode === "scroll" && down.size < 2) {
         send({ type: "scrollEnd", ...scrollVelocity(now) });
         scrollPts = [];
@@ -373,7 +390,7 @@
         mode = "cooldown";
       } else if (down.size === 0 && mode === "maybeTwo" && elapsed < 240 && gestureTravel < 14) {
         send({ type: "click", button: "right", count: 1 });
-      } else if (down.size === 0 && (mode === "maybeThreeDrag" || mode === "maybeSwipe")) {
+      } else if (down.size === 0 && (mode === "maybeThreeDrag" || mode === "maybeThreeSmart" || mode === "maybeSwipe")) {
         if (gestureCount === 3 && elapsed < 240 && gestureTravel < 14) {
           send({ type: "click", button: "middle", count: 1 });
         } else if (gestureCount >= 4 && elapsed < 260 && gestureTravel < 18) {

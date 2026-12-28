@@ -10,6 +10,9 @@ public protocol InputInjecting: AnyObject, Sendable {
     func dragStart(button: MouseButton?, clickState: Int?)
     func dragMove(dx: Double, dy: Double, dt: Double)
     func dragEnd()
+    func threeStart()
+    func threeMove(dx: Double, dy: Double, dt: Double)
+    func threeEnd()
     func scrollStart()
     func scrollMove(dx: Double, dy: Double)
     func scrollEnd(vx: Double, vy: Double)
@@ -41,8 +44,11 @@ public final class CGInputEngine: InputInjecting, @unchecked Sendable {
     private var clickCount = 0
     private var displayCache = [CGRect]()
     private var displayCacheAt = Date.distantPast
+    private let threeFingerRouter: ThreeFingerRouter
 
-    public init() {}
+    public init(titlebarDetector: TitlebarDetecting = AXTitlebarDetector()) {
+        threeFingerRouter = ThreeFingerRouter(titlebarDetector: titlebarDetector)
+    }
 
     public func isAccessibilityGranted(prompt: Bool) -> Bool {
         if prompt {
@@ -100,38 +106,37 @@ public final class CGInputEngine: InputInjecting, @unchecked Sendable {
     public func dragStart(button: MouseButton?, clickState explicitClickState: Int? = nil) {
         queue.async {
             self.cancelMomentum()
-            guard self.activeDrag == nil else { return }
-            let cgButton = self.cgButton(button ?? .left)
-            let pos = CGEvent(source: nil)?.location ?? .zero
-            let now = Date()
-            let clickState: Int
-            if let explicitClickState {
-                clickState = explicitClickState
-                self.activeDragExplicitClickState = true
-                self.clickCount = 0
-                self.lastClickTime = .distantPast
-            } else if cgButton == .left,
-                      now.timeIntervalSince(self.lastClickTime) <= NSEvent.doubleClickInterval,
-                      hypot(self.lastClickPos.x - pos.x, self.lastClickPos.y - pos.y) <= 6 {
-                clickState = min(3, self.clickCount + 1)
-                self.activeDragExplicitClickState = false
-                self.clickCount = clickState
-                self.lastClickTime = now
-                self.lastClickPos = pos
-            } else {
-                clickState = 1
-                self.activeDragExplicitClickState = false
-                if cgButton == .left {
-                    self.clickCount = 1
-                    self.lastClickTime = now
-                    self.lastClickPos = pos
-                }
+            self.startDrag(button: button, clickState: explicitClickState)
+        }
+    }
+
+    public func threeStart() {
+        queue.async {
+            self.cancelMomentum()
+            guard self.activeDrag == nil else {
+                self.threeFingerRouter.reset()
+                return
             }
-            self.activeDrag = cgButton
-            self.activeDragClickState = clickState
-            let down = CGEvent(mouseEventSource: nil, mouseType: self.mouseType(button: cgButton, down: true), mouseCursorPosition: pos, mouseButton: cgButton)
-            down?.setIntegerValueField(.mouseEventClickState, value: Int64(clickState))
-            down?.post(tap: .cghidEventTap)
+            let point = CGEvent(source: nil)?.location ?? .zero
+            for action in self.threeFingerRouter.threeStart(at: point) {
+                self.applyThreeFingerAction(action)
+            }
+        }
+    }
+
+    public func threeMove(dx: Double, dy: Double, dt: Double) {
+        queue.async {
+            for action in self.threeFingerRouter.threeMove(dx: dx, dy: dy, dt: dt) {
+                self.applyThreeFingerAction(action)
+            }
+        }
+    }
+
+    public func threeEnd() {
+        queue.async {
+            for action in self.threeFingerRouter.threeEnd() {
+                self.applyThreeFingerAction(action)
+            }
         }
     }
 
@@ -235,6 +240,7 @@ public final class CGInputEngine: InputInjecting, @unchecked Sendable {
     public func releaseAll() {
         queue.sync {
             self.endDrag()
+            self.threeFingerRouter.reset()
             self.scrollActive = false
             self.hasSentScrollBegan = false
             self.scrollRemX = 0
@@ -242,6 +248,56 @@ public final class CGInputEngine: InputInjecting, @unchecked Sendable {
             self.cancelMomentum()
             self.physics.reset()
             self.clearSyntheticModifiers([.maskControl, .maskCommand, .maskAlternate, .maskShift])
+        }
+    }
+
+    private func startDrag(button: MouseButton?, clickState explicitClickState: Int?) {
+        guard activeDrag == nil else { return }
+        let cgButton = cgButton(button ?? .left)
+        let pos = CGEvent(source: nil)?.location ?? .zero
+        let now = Date()
+        let clickState: Int
+        if let explicitClickState {
+            clickState = explicitClickState
+            activeDragExplicitClickState = true
+            clickCount = 0
+            lastClickTime = .distantPast
+        } else if cgButton == .left,
+                  now.timeIntervalSince(lastClickTime) <= NSEvent.doubleClickInterval,
+                  hypot(lastClickPos.x - pos.x, lastClickPos.y - pos.y) <= 6 {
+            clickState = min(3, clickCount + 1)
+            activeDragExplicitClickState = false
+            clickCount = clickState
+            lastClickTime = now
+            lastClickPos = pos
+        } else {
+            clickState = 1
+            activeDragExplicitClickState = false
+            if cgButton == .left {
+                clickCount = 1
+                lastClickTime = now
+                lastClickPos = pos
+            }
+        }
+        activeDrag = cgButton
+        activeDragClickState = clickState
+        let down = CGEvent(mouseEventSource: nil, mouseType: mouseType(button: cgButton, down: true), mouseCursorPosition: pos, mouseButton: cgButton)
+        down?.setIntegerValueField(.mouseEventClickState, value: Int64(clickState))
+        down?.post(tap: .cghidEventTap)
+    }
+
+    private func applyThreeFingerAction(_ action: ThreeFingerAction) {
+        switch action {
+        case .dragStart:
+            startDrag(button: .left, clickState: 1)
+        case let .dragMove(dx, dy, dt):
+            guard activeDrag != nil else { return }
+            let p = physics.apply(dx: dx, dy: dy, dt: dt, sensitivity: sensitivity)
+            postMove(p, eventType: .leftMouseDragged)
+        case .dragEnd:
+            endDrag()
+        case let .gesture(name):
+            gesture(name)
         }
     }
 
@@ -323,6 +379,9 @@ public final class CGInputEngine: InputInjecting, @unchecked Sendable {
         up?.post(tap: .cghidEventTap)
         activeDrag = nil
         activeDragClickState = 1
+        if threeFingerRouter.state == .dragging {
+            threeFingerRouter.reset()
+        }
         if activeDragExplicitClickState {
             clickCount = 0
             lastClickTime = .distantPast

@@ -35,6 +35,9 @@ final class ProtocolTests: XCTestCase {
             ["type": "dragStart", "button": "left", "clickState": 1],
             ["type": "dragMove", "dx": 1.0, "dy": 2.0, "dt": 0.02],
             ["type": "dragEnd"],
+            ["type": "threeStart"],
+            ["type": "threeMove", "dx": 1.0, "dy": -2.0, "dt": 0.02],
+            ["type": "threeEnd"],
             ["type": "scrollStart"],
             ["type": "scrollMove", "dx": 1.0, "dy": -2.0],
             ["type": "scrollEnd", "vx": 100.0, "vy": -50.0],
@@ -63,7 +66,13 @@ final class ProtocolTests: XCTestCase {
 
     func testDeltaClamping() throws {
         XCTAssertEqual(try ProtocolCodec.decode(json(["v": 1, "type": "move", "dx": 9000.0, "dy": -9000.0, "dt": 1])), .move(dx: 2000, dy: -2000, dt: 1))
+        XCTAssertEqual(try ProtocolCodec.decode(json(["v": 1, "type": "threeMove", "dx": 9000.0, "dy": -9000.0, "dt": 1])), .threeMove(dx: 2000, dy: -2000, dt: 1))
         XCTAssertEqual(try ProtocolCodec.decode(json(["v": 1, "type": "scrollEnd", "vx": 90000.0, "vy": -90000.0])), .scrollEnd(vx: 15000, vy: -15000))
+    }
+
+    func testThreeMoveRejectsNonFiniteAndInvalidDT() throws {
+        XCTAssertThrowsError(try ProtocolCodec.decode(Data(#"{"v":1,"type":"threeMove","dx":NaN,"dy":0,"dt":1}"#.utf8)))
+        XCTAssertThrowsError(try ProtocolCodec.decode(json(["v": 1, "type": "threeMove", "dx": 0.0, "dy": 0.0, "dt": 0.0])))
     }
 
     func testTextLengthBoundary() throws {
@@ -203,6 +212,58 @@ final class WebSocketFramingTests: XCTestCase {
     }
 }
 
+private struct FixedTitlebarDetector: TitlebarDetecting {
+    let result: Bool
+    func isOverDraggableTitlebar(at point: CGPoint) -> Bool { result }
+}
+
+final class TitlebarDetectorTests: XCTestCase {
+    private let frame = CGRect(x: 100, y: 100, width: 800, height: 600)
+
+    func testNativeRolesAndCustomChrome() {
+        XCTAssertTrue(TitlebarDetector.shouldDragWindow(point: CGPoint(x: 200, y: 300), hitRole: "AXTitleBar", hitSubrole: nil, ancestorRoles: [], windowFrame: frame, windowSubrole: "AXStandardWindow", isFullScreen: false))
+        XCTAssertTrue(TitlebarDetector.shouldDragWindow(point: CGPoint(x: 200, y: 300), hitRole: "AXStaticText", hitSubrole: nil, ancestorRoles: ["AXToolbar"], windowFrame: frame, windowSubrole: "AXStandardWindow", isFullScreen: false))
+        XCTAssertTrue(TitlebarDetector.shouldDragWindow(point: CGPoint(x: 200, y: 120), hitRole: "AXGroup", hitSubrole: nil, ancestorRoles: [], windowFrame: frame, windowSubrole: "AXStandardWindow", isFullScreen: false))
+        XCTAssertFalse(TitlebarDetector.shouldDragWindow(point: CGPoint(x: 200, y: 160), hitRole: "AXGroup", hitSubrole: nil, ancestorRoles: [], windowFrame: frame, windowSubrole: "AXStandardWindow", isFullScreen: false))
+    }
+
+    func testRejectedContexts() {
+        XCTAssertFalse(TitlebarDetector.shouldDragWindow(point: CGPoint(x: 200, y: 120), hitRole: "AXGroup", hitSubrole: nil, ancestorRoles: [], windowFrame: frame, windowSubrole: "AXStandardWindow", isFullScreen: true))
+        let display = CGRect(x: 0, y: 0, width: 1512, height: 982)
+        XCTAssertFalse(TitlebarDetector.shouldDragWindow(point: CGPoint(x: 200, y: 20), hitRole: "AXGroup", hitSubrole: nil, ancestorRoles: [], windowFrame: display, windowSubrole: "AXStandardWindow", isFullScreen: false, displayBounds: [display]))
+        XCTAssertFalse(TitlebarDetector.shouldDragWindow(point: CGPoint(x: 200, y: 120), hitRole: "AXGroup", hitSubrole: nil, ancestorRoles: [], windowFrame: nil, windowSubrole: nil, isFullScreen: false))
+        XCTAssertFalse(TitlebarDetector.shouldDragWindow(point: CGPoint(x: 200, y: 120), hitRole: "AXButton", hitSubrole: "AXCloseButton", ancestorRoles: [], windowFrame: frame, windowSubrole: "AXStandardWindow", isFullScreen: false))
+        XCTAssertFalse(TitlebarDetector.shouldDragWindow(point: CGPoint(x: 200, y: 120), hitRole: "AXButton", hitSubrole: nil, ancestorRoles: ["AXToolbar"], windowFrame: frame, windowSubrole: "AXStandardWindow", isFullScreen: false))
+        XCTAssertFalse(TitlebarDetector.shouldDragWindow(point: CGPoint(x: 200, y: 120), hitRole: "AXTextField", hitSubrole: nil, ancestorRoles: [], windowFrame: frame, windowSubrole: "AXStandardWindow", isFullScreen: false))
+        XCTAssertFalse(TitlebarDetector.shouldDragWindow(point: CGPoint(x: 200, y: 120), hitRole: "AXGroup", hitSubrole: nil, ancestorRoles: ["AXTextField", "AXToolbar"], windowFrame: frame, windowSubrole: "AXStandardWindow", isFullScreen: false))
+        XCTAssertFalse(TitlebarDetector.shouldDragWindow(point: CGPoint(x: 200, y: 120), hitRole: "AXGroup", hitSubrole: nil, ancestorRoles: [], windowFrame: frame, windowSubrole: "AXDesktop", isFullScreen: false))
+    }
+}
+
+final class ThreeFingerRouterTests: XCTestCase {
+    func testTitlebarDragAndNonTitlebarSwipe() {
+        let drag = ThreeFingerRouter(titlebarDetector: FixedTitlebarDetector(result: true))
+        XCTAssertEqual(drag.threeStart(at: .zero), [.dragStart])
+        XCTAssertEqual(drag.threeMove(dx: 2, dy: 3, dt: 0.01), [.dragMove(dx: 2, dy: 3, dt: 0.01)])
+        XCTAssertEqual(drag.threeEnd(), [.dragEnd])
+
+        let swipe = ThreeFingerRouter(titlebarDetector: FixedTitlebarDetector(result: false))
+        XCTAssertEqual(swipe.threeStart(at: .zero), [])
+        XCTAssertEqual(swipe.threeMove(dx: -130, dy: 0, dt: 0.01), [.gesture(.spaceRight)])
+        XCTAssertEqual(swipe.threeMove(dx: -130, dy: 0, dt: 0.01), [])
+        XCTAssertEqual(swipe.threeEnd(), [])
+    }
+
+    func testJitterAndResetAreNoOps() {
+        let router = ThreeFingerRouter(titlebarDetector: FixedTitlebarDetector(result: false))
+        router.threeStart(at: .zero)
+        XCTAssertEqual(router.threeMove(dx: 10, dy: 10, dt: 0.01), [])
+        router.reset()
+        XCTAssertEqual(router.state, .inactive)
+        XCTAssertEqual(router.threeMove(dx: 200, dy: 0, dt: 0.01), [])
+    }
+}
+
 final class DisplayGeometryTests: XCTestCase {
     func testLShapedAndOffsetGapsClampToNearestDisplay() {
         let left = CGRect(x: -300, y: 0, width: 300, height: 200)
@@ -243,6 +304,7 @@ final class SessionLeaseTests: XCTestCase {
         var accessibility = true
         var releases = 0
         var lastDragClickState: Int?
+        var threeEvents = [String]()
         func isAccessibilityGranted(prompt: Bool) -> Bool { lock.withLock { accessibility } }
         func move(dx: Double, dy: Double, dt: Double) {}
         func click(button: MouseButton, count: Int) {}
@@ -250,6 +312,10 @@ final class SessionLeaseTests: XCTestCase {
         func recordedDragClickState() -> Int? { lock.withLock { lastDragClickState } }
         func dragMove(dx: Double, dy: Double, dt: Double) {}
         func dragEnd() {}
+        func threeStart() { lock.withLock { threeEvents.append("start") } }
+        func threeMove(dx: Double, dy: Double, dt: Double) { lock.withLock { threeEvents.append("move:\(dx),\(dy),\(dt)") } }
+        func threeEnd() { lock.withLock { threeEvents.append("end") } }
+        func recordedThreeEvents() -> [String] { lock.withLock { threeEvents } }
         func scrollStart() {}
         func scrollMove(dx: Double, dy: Double) {}
         func scrollEnd(vx: Double, vy: Double) {}
@@ -349,6 +415,18 @@ final class SessionLeaseTests: XCTestCase {
         session.receive(client, message: .dragStart(button: .left, clickState: 1))
         waitForSession()
         XCTAssertEqual(input.recordedDragClickState(), 1)
+    }
+
+    func testThreeFingerMessagesAreForwarded() {
+        let input = MockInput()
+        let session = SessionController(token: "abc", input: input)
+        let client = Client()
+        session.receive(client, message: .auth(token: "abc"))
+        session.receive(client, message: .threeStart)
+        session.receive(client, message: .threeMove(dx: -3, dy: 4, dt: 0.02))
+        session.receive(client, message: .threeEnd)
+        waitForSession()
+        XCTAssertEqual(input.recordedThreeEvents(), ["start", "move:-3.0,4.0,0.02", "end"])
     }
 }
 
