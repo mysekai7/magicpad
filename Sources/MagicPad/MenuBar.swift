@@ -7,7 +7,6 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private let statusItem: NSStatusItem
     private let menu = NSMenu()
     private let port: UInt16
-    private let token: String
     private var onQuit: () -> Void
     private var snapshot: SessionSnapshot
     private var telemetry: TelemetryPayload?
@@ -17,11 +16,9 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private let kindleItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private let systemItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private let t3Item = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-    private let copyURLItem = NSMenuItem(title: "Copy Phone Pairing URL", action: #selector(copyPairingURL), keyEquivalent: "c")
 
-    init(port: UInt16, token: String, initialSnapshot: SessionSnapshot, onQuit: @escaping () -> Void = {}) {
+    init(port: UInt16, initialSnapshot: SessionSnapshot, onQuit: @escaping () -> Void = {}) {
         self.port = port
-        self.token = token
         self.snapshot = initialSnapshot
         self.onQuit = onQuit
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -34,7 +31,6 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         systemItem.isEnabled = false
         t3Item.isEnabled = false
         accessibilityItem.target = self
-        copyURLItem.target = self
 
         let quitItem = NSMenuItem(title: "Quit MagicPad", action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
@@ -45,7 +41,6 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         menu.addItem(kindleItem)
         menu.addItem(systemItem)
         menu.addItem(t3Item)
-        menu.addItem(copyURLItem)
         menu.addItem(.separator())
         menu.addItem(quitItem)
 
@@ -134,23 +129,12 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             systemItem.isHidden = true
             t3Item.isHidden = true
         }
-        copyURLItem.isEnabled = true
     }
 
     @objc private func openAccessibilitySettings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
             NSWorkspace.shared.open(url)
         }
-    }
-
-    @objc private func copyPairingURL() {
-        let interfaces = NetworkInterfaces.discover()
-        let primary = interfaces.first(where: { $0.name == "en0" })
-            ?? interfaces.first(where: { $0.name != "lo0" })
-            ?? interfaces[0]
-        let url = "http://\(primary.address):\(port)/#token=\(token)"
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(url, forType: .string)
     }
 
     @objc private func quitApp() {

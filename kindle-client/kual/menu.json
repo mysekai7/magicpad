@@ -4,10 +4,9 @@
       "name": "MagicPad",
       "priority": 0,
       "items": [
-        {"name": "Start MagicPad (Landscape - Keys Top)", "action": "./bin/start.sh", "params": "90 swipe", "exitmenu": true},
-        {"name": "Start MagicPad (Landscape - Keys Bottom)", "action": "./bin/start.sh", "params": "270 swipe", "exitmenu": true},
-        {"name": "Start MagicPad (Landscape - 3F Drag)", "action": "./bin/start.sh", "params": "90 drag", "exitmenu": true},
-        {"name": "Start MagicPad (Portrait - Keys Right)", "action": "./bin/start.sh", "params": "0 swipe", "exitmenu": true},
+        {"name": "Start MagicPad (Landscape - Keys Top)", "action": "./bin/start.sh", "params": "90", "exitmenu": true},
+        {"name": "Start MagicPad (Landscape - Keys Bottom)", "action": "./bin/start.sh", "params": "270", "exitmenu": true},
+        {"name": "Start MagicPad (Portrait - Keys Right)", "action": "./bin/start.sh", "params": "0", "exitmenu": true},
         {"name": "Stop MagicPad", "action": "./bin/stop.sh", "exitmenu": true}
       ]
     }

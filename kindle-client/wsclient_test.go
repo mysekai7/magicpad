@@ -192,46 +192,6 @@ func TestWSClientSendDragStartClickStateSerialization(t *testing.T) {
 	}
 }
 
-func TestWSClientThreeFingerSerialization(t *testing.T) {
-	clientConn, serverConn := net.Pipe()
-	defer clientConn.Close()
-	defer serverConn.Close()
-	c := &WSClient{conn: clientConn}
-	done := make(chan []string, 1)
-	go func() {
-		var out []string
-		for i := 0; i < 3; i++ {
-			_, payload, err := readWSFrame(serverConn)
-			if err == nil {
-				out = append(out, string(payload))
-			}
-		}
-		done <- out
-	}()
-	if err := c.Send(Message{Type: "threeStart"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := c.Send(Message{Type: "threeMove", DX: -12.5, DY: 3.25, DT: 0.02}); err != nil {
-		t.Fatal(err)
-	}
-	if err := c.Send(Message{Type: "threeEnd"}); err != nil {
-		t.Fatal(err)
-	}
-	got := <-done
-	if len(got) != 3 {
-		t.Fatalf("got %d payloads: %+v", len(got), got)
-	}
-	if !strings.Contains(got[0], `"type":"threeStart"`) || strings.Contains(got[0], `"dx"`) {
-		t.Fatalf("unexpected start: %s", got[0])
-	}
-	if !strings.Contains(got[1], `"type":"threeMove"`) || !strings.Contains(got[1], `"dx":-12.5`) || !strings.Contains(got[1], `"dy":3.25`) || !strings.Contains(got[1], `"dt":0.02`) {
-		t.Fatalf("unexpected move: %s", got[1])
-	}
-	if !strings.Contains(got[2], `"type":"threeEnd"`) || strings.Contains(got[2], `"dt"`) {
-		t.Fatalf("unexpected end: %s", got[2])
-	}
-}
-
 func TestWSClientReadLoopDeliversTelemetryInOrder(t *testing.T) {
 	clientConn, serverConn := net.Pipe()
 	defer clientConn.Close()

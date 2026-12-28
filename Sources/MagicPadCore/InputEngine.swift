@@ -10,9 +10,6 @@ public protocol InputInjecting: AnyObject, Sendable {
     func dragStart(button: MouseButton?, clickState: Int?)
     func dragMove(dx: Double, dy: Double, dt: Double)
     func dragEnd()
-    func threeStart()
-    func threeMove(dx: Double, dy: Double, dt: Double)
-    func threeEnd()
     func scrollStart()
     func scrollMove(dx: Double, dy: Double)
     func scrollEnd(vx: Double, vy: Double)
@@ -22,6 +19,68 @@ public protocol InputInjecting: AnyObject, Sendable {
     func key(name: String, modifiers: [KeyModifier])
     func updateSettings(sensitivity: Double?, naturalScroll: Bool?, scrollSpeed: Double?)
     func releaseAll()
+}
+
+public struct ScrollGestureRouter: Sendable {
+    public enum State: Equatable, Sendable {
+        case inactive
+        case scrolling
+        case windowDragging(lastMoveAt: Date)
+    }
+
+    public enum Route: Equatable, Sendable {
+        case none
+        case startScroll
+        case startWindowDrag
+        case scrollMove(dx: Double, dy: Double)
+        case windowDragMove(dx: Double, dy: Double, dt: Double)
+        case endScroll(vx: Double, vy: Double)
+        case endWindowDrag
+    }
+
+    public private(set) var state: State = .inactive
+
+    public init() {}
+
+    public mutating func scrollStart(now: Date, activeDrag: Bool, isOverTitlebar: Bool) -> Route {
+        guard case .inactive = state else { return .none }
+        if !activeDrag && isOverTitlebar {
+            state = .windowDragging(lastMoveAt: now)
+            return .startWindowDrag
+        }
+        state = .scrolling
+        return .startScroll
+    }
+
+    public mutating func scrollMove(now: Date, dx: Double, dy: Double) -> Route {
+        switch state {
+        case let .windowDragging(lastMoveAt):
+            let dt = min(0.1, max(0.004, now.timeIntervalSince(lastMoveAt)))
+            state = .windowDragging(lastMoveAt: now)
+            return .windowDragMove(dx: dx, dy: dy, dt: dt)
+        case .scrolling:
+            return .scrollMove(dx: dx, dy: dy)
+        case .inactive:
+            return .none
+        }
+    }
+
+    public mutating func scrollEnd(vx: Double, vy: Double) -> Route {
+        switch state {
+        case .windowDragging:
+            state = .inactive
+            return .endWindowDrag
+        case .scrolling:
+            state = .inactive
+            return .endScroll(vx: vx, vy: vy)
+        case .inactive:
+            return .none
+        }
+    }
+
+    public mutating func reset() {
+        state = .inactive
+    }
 }
 
 public final class CGInputEngine: InputInjecting, @unchecked Sendable {
@@ -44,10 +103,11 @@ public final class CGInputEngine: InputInjecting, @unchecked Sendable {
     private var clickCount = 0
     private var displayCache = [CGRect]()
     private var displayCacheAt = Date.distantPast
-    private let threeFingerRouter: ThreeFingerRouter
+    private let titlebarDetector: TitlebarDetecting
+    private var scrollRoute = ScrollGestureRouter()
 
     public init(titlebarDetector: TitlebarDetecting = AXTitlebarDetector()) {
-        threeFingerRouter = ThreeFingerRouter(titlebarDetector: titlebarDetector)
+        self.titlebarDetector = titlebarDetector
     }
 
     public func isAccessibilityGranted(prompt: Bool) -> Bool {
@@ -70,7 +130,7 @@ public final class CGInputEngine: InputInjecting, @unchecked Sendable {
         queue.async {
             self.cancelMomentum()
             let cgButton = self.cgButton(button)
-            let pos = CGEvent(source: nil)?.location ?? .zero
+            guard let pos = CGEvent(source: nil)?.location else { return }
             let now = Date()
             let clickState: Int
             if count > 1 {
@@ -110,36 +170,6 @@ public final class CGInputEngine: InputInjecting, @unchecked Sendable {
         }
     }
 
-    public func threeStart() {
-        queue.async {
-            self.cancelMomentum()
-            guard self.activeDrag == nil else {
-                self.threeFingerRouter.reset()
-                return
-            }
-            let point = CGEvent(source: nil)?.location ?? .zero
-            for action in self.threeFingerRouter.threeStart(at: point) {
-                self.applyThreeFingerAction(action)
-            }
-        }
-    }
-
-    public func threeMove(dx: Double, dy: Double, dt: Double) {
-        queue.async {
-            for action in self.threeFingerRouter.threeMove(dx: dx, dy: dy, dt: dt) {
-                self.applyThreeFingerAction(action)
-            }
-        }
-    }
-
-    public func threeEnd() {
-        queue.async {
-            for action in self.threeFingerRouter.threeEnd() {
-                self.applyThreeFingerAction(action)
-            }
-        }
-    }
-
     public func dragMove(dx: Double, dy: Double, dt: Double) {
         queue.async {
             guard let button = self.activeDrag else { return }
@@ -159,30 +189,60 @@ public final class CGInputEngine: InputInjecting, @unchecked Sendable {
     public func scrollStart() {
         queue.async {
             self.cancelMomentum()
-            self.scrollActive = true
-            self.hasSentScrollBegan = false
-            self.scrollRemX = 0
-            self.scrollRemY = 0
-            self.postScroll(dx: 0, dy: 0, phase: 128, momentum: 0)
+            guard let point = CGEvent(source: nil)?.location else { return }
+            let route = self.scrollRoute.scrollStart(
+                now: Date(),
+                activeDrag: self.activeDrag != nil,
+                isOverTitlebar: self.titlebarDetector.isOverDraggableTitlebar(at: point)
+            )
+            switch route {
+            case .startWindowDrag:
+                self.scrollActive = false
+                self.startDrag(button: .left, clickState: 1)
+            case .startScroll:
+                self.scrollActive = true
+                self.hasSentScrollBegan = false
+                self.scrollRemX = 0
+                self.scrollRemY = 0
+                self.postScroll(dx: 0, dy: 0, phase: 128, momentum: 0)
+            default:
+                break
+            }
         }
     }
 
     public func scrollMove(dx: Double, dy: Double) {
         queue.async {
-            guard self.scrollActive else { return }
-            let phase: Int64 = self.hasSentScrollBegan ? 2 : 1
-            self.postScroll(dx: dx, dy: dy, phase: phase, momentum: 0)
-            self.hasSentScrollBegan = true
+            switch self.scrollRoute.scrollMove(now: Date(), dx: dx, dy: dy) {
+            case let .windowDragMove(x, y, dt):
+                guard self.activeDrag != nil else { return }
+                let p = self.physics.apply(dx: x * 1.54, dy: y * 1.54, dt: dt, sensitivity: self.sensitivity)
+                self.postMove(p, eventType: .leftMouseDragged)
+            case let .scrollMove(x, y):
+                guard self.scrollActive else { return }
+                let phase: Int64 = self.hasSentScrollBegan ? 2 : 1
+                self.postScroll(dx: x, dy: y, phase: phase, momentum: 0)
+                self.hasSentScrollBegan = true
+            default:
+                break
+            }
         }
     }
 
     public func scrollEnd(vx: Double, vy: Double) {
         queue.async {
-            guard self.scrollActive else { return }
-            self.postScroll(dx: 0, dy: 0, phase: 4, momentum: 0)
-            self.scrollActive = false
-            self.hasSentScrollBegan = false
-            if hypot(vx, vy) > 50 { self.startMomentum(vx: vx, vy: vy) }
+            switch self.scrollRoute.scrollEnd(vx: vx, vy: vy) {
+            case .endWindowDrag:
+                self.endDrag()
+            case let .endScroll(x, y):
+                guard self.scrollActive else { return }
+                self.postScroll(dx: 0, dy: 0, phase: 4, momentum: 0)
+                self.scrollActive = false
+                self.hasSentScrollBegan = false
+                if hypot(x, y) > 50 { self.startMomentum(vx: x, vy: y) }
+            default:
+                break
+            }
         }
     }
 
@@ -240,7 +300,7 @@ public final class CGInputEngine: InputInjecting, @unchecked Sendable {
     public func releaseAll() {
         queue.sync {
             self.endDrag()
-            self.threeFingerRouter.reset()
+            self.scrollRoute.reset()
             self.scrollActive = false
             self.hasSentScrollBegan = false
             self.scrollRemX = 0
@@ -254,7 +314,7 @@ public final class CGInputEngine: InputInjecting, @unchecked Sendable {
     private func startDrag(button: MouseButton?, clickState explicitClickState: Int?) {
         guard activeDrag == nil else { return }
         let cgButton = cgButton(button ?? .left)
-        let pos = CGEvent(source: nil)?.location ?? .zero
+        guard let pos = CGEvent(source: nil)?.location else { return }
         let now = Date()
         let clickState: Int
         if let explicitClickState {
@@ -286,23 +346,8 @@ public final class CGInputEngine: InputInjecting, @unchecked Sendable {
         down?.post(tap: .cghidEventTap)
     }
 
-    private func applyThreeFingerAction(_ action: ThreeFingerAction) {
-        switch action {
-        case .dragStart:
-            startDrag(button: .left, clickState: 1)
-        case let .dragMove(dx, dy, dt):
-            guard activeDrag != nil else { return }
-            let p = physics.apply(dx: dx, dy: dy, dt: dt, sensitivity: sensitivity)
-            postMove(p, eventType: .leftMouseDragged)
-        case .dragEnd:
-            endDrag()
-        case let .gesture(name):
-            gesture(name)
-        }
-    }
-
     private func postMove(_ p: CGPoint, eventType: CGEventType) {
-        let current = CGEvent(source: nil)?.location ?? .zero
+        guard let current = CGEvent(source: nil)?.location else { return }
         let target = DisplayGeometry.clampToDisplays(CGPoint(x: current.x + p.x, y: current.y + p.y), displays: displays())
         let e = CGEvent(mouseEventSource: nil, mouseType: eventType, mouseCursorPosition: target, mouseButton: activeDrag ?? .left)
         e?.setIntegerValueField(.mouseEventDeltaX, value: Int64(p.x))
@@ -372,22 +417,23 @@ public final class CGInputEngine: InputInjecting, @unchecked Sendable {
     }
 
     private func endDrag() {
+        defer {
+            activeDrag = nil
+            activeDragClickState = 1
+            if activeDragExplicitClickState {
+                clickCount = 0
+                lastClickTime = .distantPast
+                activeDragExplicitClickState = false
+            }
+            physics.reset()
+            scrollRoute.reset()
+        }
         guard let button = activeDrag else { return }
-        let pos = CGEvent(source: nil)?.location ?? .zero
-        let up = CGEvent(mouseEventSource: nil, mouseType: mouseType(button: button, down: false), mouseCursorPosition: pos, mouseButton: button)
-        up?.setIntegerValueField(.mouseEventClickState, value: Int64(activeDragClickState))
-        up?.post(tap: .cghidEventTap)
-        activeDrag = nil
-        activeDragClickState = 1
-        if threeFingerRouter.state == .dragging {
-            threeFingerRouter.reset()
+        if let pos = CGEvent(source: nil)?.location {
+            let up = CGEvent(mouseEventSource: nil, mouseType: mouseType(button: button, down: false), mouseCursorPosition: pos, mouseButton: button)
+            up?.setIntegerValueField(.mouseEventClickState, value: Int64(activeDragClickState))
+            up?.post(tap: .cghidEventTap)
         }
-        if activeDragExplicitClickState {
-            clickCount = 0
-            lastClickTime = .distantPast
-            activeDragExplicitClickState = false
-        }
-        physics.reset()
     }
 
     private func postKey(code: CGKeyCode, flags: CGEventFlags) {

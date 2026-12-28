@@ -3,7 +3,6 @@ import Foundation
 public enum ClientMessage: Equatable, Sendable {
     case auth(token: String), ping(ts: Double), move(dx: Double, dy: Double, dt: Double)
     case click(button: MouseButton, count: Int), dragStart(button: MouseButton?, clickState: Int?), dragMove(dx: Double, dy: Double, dt: Double), dragEnd
-    case threeStart, threeMove(dx: Double, dy: Double, dt: Double), threeEnd
     case scrollStart, scrollMove(dx: Double, dy: Double), scrollEnd(vx: Double, vy: Double)
     case pinch(direction: PinchDirection), gesture(GestureName), text(String), key(name: String, modifiers: [KeyModifier])
     case settings(sensitivity: Double?, naturalScroll: Bool?, scrollSpeed: Double?), cancel
@@ -93,9 +92,6 @@ public enum ProtocolCodec {
         case "ping": return .ping(ts: try finite("ts"))
         case "move": return .move(dx: clamp(try finite("dx"), -2000, 2000), dy: clamp(try finite("dy"), -2000, 2000), dt: try finite("dt", min: 0.0001, max: 10))
         case "dragMove": return .dragMove(dx: clamp(try finite("dx"), -2000, 2000), dy: clamp(try finite("dy"), -2000, 2000), dt: try finite("dt", min: 0.0001, max: 10))
-        case "threeStart": return .threeStart
-        case "threeMove": return .threeMove(dx: clamp(try finite("dx"), -2000, 2000), dy: clamp(try finite("dy"), -2000, 2000), dt: try finite("dt", min: 0.0001, max: 10))
-        case "threeEnd": return .threeEnd
         case "click":
             guard let b = MouseButton(rawValue: try string("button")) else { throw ProtocolError.invalidMessage("button") }; let c = object["count"] as? Int ?? 1; guard (1...3).contains(c) else { throw ProtocolError.outOfRange }; return .click(button: b, count: c)
         case "dragStart":

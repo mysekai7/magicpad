@@ -10,7 +10,7 @@ let package = Package(
     ],
     dependencies: [],
     targets: [
-        .target(name: "MagicPadCore", resources: [.copy("Resources/Web")]),
+        .target(name: "MagicPadCore"),
         .executableTarget(name: "MagicPad", dependencies: ["MagicPadCore"]),
         .testTarget(name: "MagicPadTests", dependencies: ["MagicPadCore"])
     ]

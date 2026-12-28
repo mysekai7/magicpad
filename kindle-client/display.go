@@ -63,7 +63,6 @@ type Display struct {
 	fbRotatePath  string
 	savedFBRotate string
 	rotate        int
-	three         string
 	status        bool
 	linkLabel     string
 	lightLabel    string
@@ -81,7 +80,6 @@ func NewDisplay(enabled bool) *Display {
 		enabled:      enabled,
 		path:         "/mnt/us/usbnet/bin/fbink",
 		fbRotatePath: "/sys/class/graphics/fb0/rotate",
-		three:        "swipe",
 		lightLabel:   LightLow.Label(),
 		loc:          time.FixedZone("LOCAL", 8*3600),
 	}
@@ -249,17 +247,17 @@ func drawCentered(img *image.Gray, text string, boxX, boxW, y, scale, rotate int
 }
 
 // RenderUIImage renders using the current time (kept for compatibility).
-func RenderUIImage(path string, rotate int, connected bool, threeMode string) error {
-	return RenderUIImageAt(path, rotate, connected, threeMode, time.Now())
+func RenderUIImage(path string, rotate int, connected bool) error {
+	return RenderUIImageAt(path, rotate, connected, time.Now())
 }
 
 // RenderUIImageAt renders a raw 1264x1680 grayscale PNG with a centered
 // minimalist desk clock and pixel-aligned bottom shortcut bar.
-func RenderUIImageAt(path string, rotate int, connected bool, threeMode string, now time.Time) error {
-	return renderUIImageWithLink(path, rotate, connected, "", LightLow.Label(), threeMode, nil, now)
+func RenderUIImageAt(path string, rotate int, connected bool, now time.Time) error {
+	return renderUIImageWithLink(path, rotate, connected, "", LightLow.Label(), nil, now)
 }
 
-func renderUIImageWithLink(path string, rotate int, connected bool, linkLabel string, lightLabel string, threeMode string, telemetry *Telemetry, now time.Time) error {
+func renderUIImageWithLink(path string, rotate int, connected bool, linkLabel string, lightLabel string, telemetry *Telemetry, now time.Time) error {
 	img := image.NewGray(image.Rect(0, 0, RawWidth, RawHeight))
 	for i := range img.Pix {
 		img.Pix[i] = 255
@@ -287,10 +285,6 @@ func renderUIImageWithLink(path string, rotate int, connected bool, linkLabel st
 		}
 		statusColor = 80
 	}
-	mode := "SWIPE"
-	if strings.ToLower(threeMode) == "drag" {
-		mode = "DRAG"
-	}
 	drawText(img, "MAGICPAD", 36, 28, 3, rotate, 120)
 	if lightLabel != "" {
 		pillX, pillY, pillW, pillH := w/2-145, 16, 290, 48
@@ -300,7 +294,7 @@ func renderUIImageWithLink(path string, rotate int, connected bool, linkLabel st
 		drawLine(img, pillX+pillW, pillY, pillX+pillW, pillY+pillH, rotate, 150)
 		drawCentered(img, lightLabel, pillX, pillW, pillY+14, 3, rotate, 60)
 	}
-	right := status + "  3F:" + mode
+	right := status
 	drawText(img, right, w-36-len([]rune(right))*18, 28, 3, rotate, statusColor)
 
 	// Huge centered minimalist desk clock
@@ -363,7 +357,7 @@ func renderUIImageWithLink(path string, rotate int, connected bool, linkLabel st
 	}
 
 	// Quiet bottom gesture legend
-	drawCentered(img, "GRAB: APPS   3F: SPACES   KEYS: L(DRAG)/R   HOLD BOTH: EXIT", 0, w, barY-46, 2, rotate, 150)
+	drawCentered(img, "2F: SCROLL / DRAG WINDOW   GRAB: APPS   KEYS: L(DRAG)/R   HOLD BOTH: EXIT", 0, w, barY-46, 2, rotate, 150)
 
 	// Exact bottom 110px shortcut bar
 	drawLine(img, 0, barY, w-1, barY, rotate, 120)
@@ -486,12 +480,12 @@ func (d *Display) renderSync(full bool, now time.Time) {
 		return
 	}
 	d.mu.Lock()
-	rotate, status, linkLabel, lightLabel, three, loc, telemetry := d.rotate, d.status, d.linkLabel, d.lightLabel, d.three, d.loc, d.telemetry
+	rotate, status, linkLabel, lightLabel, loc, telemetry := d.rotate, d.status, d.linkLabel, d.lightLabel, d.loc, d.telemetry
 	d.mu.Unlock()
 	if loc == nil {
 		loc = time.Local
 	}
-	if err := renderUIImageWithLink(uiPNGPath, rotate, status, linkLabel, lightLabel, three, telemetry, now.In(loc)); err != nil {
+	if err := renderUIImageWithLink(uiPNGPath, rotate, status, linkLabel, lightLabel, telemetry, now.In(loc)); err != nil {
 		return
 	}
 	args := []string{"-q"}
@@ -579,7 +573,8 @@ func (d *Display) worker() {
 	}
 }
 
-func (d *Display) SetThreeMode(mode string) { d.mu.Lock(); d.three = mode; d.mu.Unlock() }
+// SetThreeMode is retained as a no-op for compatibility with existing scripts.
+func (d *Display) SetThreeMode(_ string) {}
 
 func (d *Display) SetLightMode(mode LightMode) {
 	label := mode.Label()

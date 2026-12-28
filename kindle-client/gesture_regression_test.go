@@ -167,3 +167,60 @@ func TestMoveDTIsBoundedAfterLongHold(t *testing.T) {
 		}
 	}
 }
+
+func TestMTProtocolBOmittedRawXDoesNotTeleportToTop(t *testing.T) {
+	g, r, c := newTestEngine()
+	g.SetRotation(90)
+
+	// Touch 1 in slot 0 at RawX=650, RawY=500, then lift.
+	frame(g, 0, 1, 650, 500)
+	syncFrame(g)
+	c.Advance(60 * time.Millisecond)
+	lift(g, 0)
+	r.m = nil
+
+	// Touch 2 in slot 0 at the SAME RawX=650: Linux MT Protocol B omits ABS_MT_POSITION_X
+	// and only sends TRACKING_ID + ABS_MT_POSITION_Y.
+	c.Advance(150 * time.Millisecond)
+	g.ProcessEvent(InputEvent{Type: EV_ABS, Code: ABS_MT_SLOT, Value: 0})
+	g.ProcessEvent(InputEvent{Type: EV_ABS, Code: ABS_MT_TRACKING_ID, Value: 2})
+	g.ProcessEvent(InputEvent{Type: EV_ABS, Code: ABS_MT_POSITION_Y, Value: 505})
+	syncFrame(g)
+
+	// Next frame: RawX changes slightly to 654 -> oriented ddy must be ~-4, NEVER -650!
+	c.Advance(40 * time.Millisecond)
+	g.ProcessEvent(InputEvent{Type: EV_ABS, Code: ABS_MT_POSITION_X, Value: 654})
+	g.ProcessEvent(InputEvent{Type: EV_ABS, Code: ABS_MT_POSITION_Y, Value: 530})
+	syncFrame(g)
+	lift(g, 0)
+
+	for _, m := range r.m {
+		if m.Type == "move" && (m.DY < -100 || m.DY > 100) {
+			t.Fatalf("cursor teleported vertically due to omitted MT-B RawX: %+v", r.m)
+		}
+	}
+}
+
+func TestSingleFrameSpikeGuardBoundary(t *testing.T) {
+	g, r, c := newTestEngine()
+	g.SetRotation(0)
+
+	// Legitimate fast flick (340px <= 350px) must pass through.
+	frame(g, 0, 1, 200, 400)
+	syncFrame(g)
+	c.Advance(20 * time.Millisecond)
+	frame(g, 0, 1, 540, 400)
+	syncFrame(g)
+	if len(r.m) != 1 || r.m[0].Type != "move" {
+		t.Fatalf("expected 340px flick to emit move, got %+v", r.m)
+	}
+
+	// Corrupt single-frame teleport (360px > 350px) must be ignored.
+	r.m = nil
+	c.Advance(20 * time.Millisecond)
+	frame(g, 0, 1, 900, 400)
+	syncFrame(g)
+	if len(r.m) != 0 {
+		t.Fatalf("expected 360px single-frame teleport to be suppressed, got %+v", r.m)
+	}
+}

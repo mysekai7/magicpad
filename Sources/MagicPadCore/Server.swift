@@ -138,9 +138,6 @@ public final class SessionController: @unchecked Sendable {
         case .dragStart(let b, let clickState): input.dragStart(button: b, clickState: clickState)
         case .dragMove(let x, let y, let dt): input.dragMove(dx: x, dy: y, dt: dt)
         case .dragEnd: input.dragEnd()
-        case .threeStart: input.threeStart()
-        case .threeMove(let x, let y, let dt): input.threeMove(dx: x, dy: y, dt: dt)
-        case .threeEnd: input.threeEnd()
         case .scrollStart: input.scrollStart()
         case .scrollMove(let x, let y): input.scrollMove(dx: x, dy: y)
         case .scrollEnd(let x, let y): input.scrollEnd(vx: x, vy: y)
@@ -168,7 +165,6 @@ public final class MagicPadServer: @unchecked Sendable {
     private let port: UInt16
     private let queue = DispatchQueue(label: "magicpad.server")
     private let sessions: SessionController
-    private let webRoot: URL
     private let telemetryPoller: TelemetryPoller?
     private let telemetrySinkBox: TelemetrySinkBox?
     private var watchdog: DispatchSourceTimer?
@@ -210,7 +206,6 @@ public final class MagicPadServer: @unchecked Sendable {
         sinkBox.onTelemetry = onTelemetry
         telemetryPoller = poller
         telemetrySinkBox = poller == nil ? nil : sinkBox
-        webRoot = Bundle.module.url(forResource: "Web", withExtension: nil) ?? Bundle.module.resourceURL!.appendingPathComponent("Web")
         listener.newConnectionHandler = { [weak self] connection in self?.accept(connection) }
     }
 
@@ -275,22 +270,7 @@ public final class MagicPadServer: @unchecked Sendable {
                 return
             }
 
-            let path = request.path == "/" ? "/index.html" : request.path
-            let relative = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            let file = webRoot.appendingPathComponent(relative).standardizedFileURL
-            guard file.path.hasPrefix(webRoot.standardizedFileURL.path + "/") else { throw HTTPParseError.malformed }
-            let body = try Data(contentsOf: file)
-            let contentType: String
-            switch file.pathExtension {
-            case "html": contentType = "text/html; charset=utf-8"
-            case "js": contentType = "text/javascript"
-            case "css": contentType = "text/css"
-            case "json": contentType = "application/json"
-            case "svg": contentType = "image/svg+xml"
-            default: contentType = "application/octet-stream"
-            }
-            let head = "HTTP/1.1 200 OK\r\nContent-Type: \(contentType)\r\nCache-Control: no-store\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
-            connection.send(content: Data(head.utf8) + body, completion: .contentProcessed { _ in connection.cancel() })
+            sendHTTPError(connection, status: "404 Not Found")
         } catch let error as HTTPParseError {
             let status = error == .methodNotAllowed ? "405 Method Not Allowed" : (error == .tooLarge ? "431 Request Header Fields Too Large" : "400 Bad Request")
             sendHTTPError(connection, status: status)

@@ -3,7 +3,7 @@ import Foundation
 import MagicPadCore
 
 func usage() {
-    print("MagicPad — macOS trackpad server\nUsage: MagicPad [--port 8765] [--host 0.0.0.0] [--rotate-token] [--no-qr] [--no-menubar] [--no-telemetry]")
+    print("MagicPad — Kindle macOS trackpad server\nUsage: MagicPad [--port 8765] [--host 0.0.0.0] [--rotate-token] [--no-menubar] [--no-telemetry]")
 }
 
 let config: MagicPadConfig
@@ -28,16 +28,8 @@ do {
         print("Accessibility permission is required: System Settings -> Privacy & Security -> Accessibility")
     }
 
-    let interfaces = NetworkInterfaces.discover()
-    let primary = interfaces.first(where: { $0.name == "en0" }) ?? interfaces.first(where: { $0.name != "lo0" }) ?? interfaces[0]
-    let primaryURL = "http://\(primary.address):\(config.port)/#token=\(token)"
-    print("MagicPad started\nWi-Fi/LAN: \(primaryURL)")
-    if !config.noQR, let qr = TerminalQRCode.render(primaryURL) { print(qr) }
-    for info in interfaces where info.name != "lo0" && info.address != primary.address {
-        print("\(info.name): http://\(info.address):\(config.port)/#token=\(token)")
-    }
-    print("Android USB: adb reverse tcp:\(config.port) tcp:\(config.port)\nAndroid URL: http://127.0.0.1:\(config.port)/#token=\(token)")
-    print("Note: HTTP/WS is plaintext; use only on a trusted LAN or USB link.")
+    print("MagicPad started — waiting for Kindle WebSocket on port \(config.port).")
+    print("Smart 2-finger titlebar drag is enabled; telemetry dashboard is Kindle-only.")
     fflush(stdout)
 
     if config.noMenuBar {
@@ -67,7 +59,6 @@ do {
             app.setActivationPolicy(.accessory)
             let menuBar = MenuBarController(
                 port: config.port,
-                token: token,
                 initialSnapshot: SessionSnapshot(connected: false, accessibilityGranted: granted)
             )
 

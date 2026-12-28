@@ -64,10 +64,10 @@ ssh root@192.168.15.244 '
 
 ### 3. Launch
 
-- From **KUAL**: open **KUAL → MagicPad → Start MagicPad (Landscape - Keys Top)** (or choose Keys Bottom / Portrait / 3F Drag).
+- From **KUAL**: open **KUAL → MagicPad → Start MagicPad (Landscape - Keys Top)** (or choose Keys Bottom / Portrait).
 - Or directly via SSH:
   ```bash
-  ssh root@192.168.15.244 '/mnt/us/extensions/magicpad/bin/start.sh 90 swipe'
+  ssh root@192.168.15.244 '/mnt/us/extensions/magicpad/bin/start.sh 90'
   ```
 
 ### Optional: Appliance Mode (Auto-start on Kindle Boot)
@@ -91,7 +91,7 @@ If your Kindle is dedicated to being a trackpad:
 | `--token` / `--token-file` | `/mnt/us/extensions/magicpad/token` | Auth token matching `~/.config/magicpad/token` on Mac |
 | `--rotate` | `90` | Screen orientation (`0`: portrait keys right, `90`: landscape keys top, `180`: portrait keys left, `270`: landscape keys bottom) |
 | `--scale` | `1.15` | Pointer movement scale factor |
-| `--three` | `swipe` | Three-finger mode: `swipe` (macOS default Spaces/Mission Control) or `drag` (3-finger drag) |
+| `--three` | `swipe` | Backward-compatible no-op retained for existing launch scripts |
 | `--pinch` | `apps` | Multi-finger grab/spread mode: `apps` (Grab → Apps, Spread → Show Desktop) or `zoom` (`⌘+`/`⌘-`) |
 | `--right-btn` | `right` | Secondary physical button: `right` or `missionControl` |
 | `--drag-lock` | `false` (enabled in `start.sh`) | macOS-style double-tap Drag Lock: 2 quick taps + slide locks clean `clickState=1` drag at `0.65x` precision speed; tap once to release without deselecting (disable via `DRAG_LOCK=0` in `config`) |

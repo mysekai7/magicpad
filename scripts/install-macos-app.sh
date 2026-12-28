@@ -13,9 +13,6 @@ swift build -c release
 echo "Packaging $APP..."
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
 cp -f .build/release/MagicPad "$APP/Contents/MacOS/MagicPad"
-rm -rf "$APP/Contents/Resources/MagicPad_MagicPadCore.bundle"
-cp -R .build/release/MagicPad_MagicPadCore.bundle "$APP/Contents/Resources/"
-
 cat > "$APP/Contents/Info.plist" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -55,7 +52,6 @@ cat > "$PLIST" <<EOF
     <key>ProgramArguments</key>
     <array>
         <string>$APP/Contents/MacOS/MagicPad</string>
-        <string>--no-qr</string>
     </array>
     <key>RunAtLoad</key>
     <true/>

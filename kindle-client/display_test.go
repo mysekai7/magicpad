@@ -11,7 +11,7 @@ import (
 func TestRenderUIImage(t *testing.T) {
 	for _, rot := range []int{0, 90, 180, 270} {
 		path := filepath.Join(t.TempDir(), "ui.png")
-		if err := RenderUIImage(path, rot, true, "swipe"); err != nil {
+		if err := RenderUIImage(path, rot, true); err != nil {
 			t.Fatalf("rotate=%d: %v", rot, err)
 		}
 		f, err := os.Open(path)
@@ -35,10 +35,10 @@ func TestRenderUIImageAtDrawsClockInCenter(t *testing.T) {
 	p2 := filepath.Join(dir, "c2.png")
 	t1 := time.Date(2026, 12, 27, 20, 38, 0, 0, time.FixedZone("CST", 8*3600))
 	t2 := time.Date(2026, 12, 27, 11, 11, 0, 0, time.FixedZone("CST", 8*3600))
-	if err := RenderUIImageAt(p1, 90, true, "swipe", t1); err != nil {
+	if err := RenderUIImageAt(p1, 90, true, t1); err != nil {
 		t.Fatal(err)
 	}
-	if err := RenderUIImageAt(p2, 90, true, "swipe", t2); err != nil {
+	if err := RenderUIImageAt(p2, 90, true, t2); err != nil {
 		t.Fatal(err)
 	}
 	b1, err := os.ReadFile(p1)
@@ -89,10 +89,10 @@ func TestRenderUIImageWithTelemetryAllRotationsAndAlerts(t *testing.T) {
 	for _, rot := range []int{0, 90, 180, 270} {
 		plain := filepath.Join(t.TempDir(), "plain.png")
 		withTel := filepath.Join(t.TempDir(), "tel.png")
-		if err := renderUIImageWithLink(plain, rot, true, "USB", LightLow.Label(), "swipe", nil, now); err != nil {
+		if err := renderUIImageWithLink(plain, rot, true, "USB", LightLow.Label(), nil, now); err != nil {
 			t.Fatalf("plain rotate=%d: %v", rot, err)
 		}
-		if err := renderUIImageWithLink(withTel, rot, true, "USB", LightLow.Label(), "swipe", tel, now); err != nil {
+		if err := renderUIImageWithLink(withTel, rot, true, "USB", LightLow.Label(), tel, now); err != nil {
 			t.Fatalf("tel rotate=%d: %v", rot, err)
 		}
 		b1, _ := os.ReadFile(plain)

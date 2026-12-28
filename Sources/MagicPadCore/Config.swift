@@ -6,7 +6,6 @@ public struct MagicPadConfig: Sendable, Equatable {
     public var port: UInt16 = 8765
     public var host = "0.0.0.0"
     public var rotateToken = false
-    public var noQR = false
     public var noMenuBar = false
     public var noTelemetry = false
     public var help = false
@@ -22,7 +21,6 @@ public struct MagicPadConfig: Sendable, Equatable {
                 guard i + 1 < arguments.count else { throw ConfigError.missingValue("--host") }
                 host = arguments[i + 1]; i += 2
             case "--rotate-token": rotateToken = true; i += 1
-            case "--no-qr": noQR = true; i += 1
             case "--no-menubar": noMenuBar = true; i += 1
             case "--no-telemetry": noTelemetry = true; i += 1
             case "--help", "-h": help = true; i += 1

@@ -237,7 +237,7 @@ func (c *WSClient) Close() {
 func (c *WSClient) Send(m Message) error {
 	obj := map[string]any{"v": 1, "type": m.Type}
 	switch m.Type {
-	case "move", "dragMove", "threeMove":
+	case "move", "dragMove":
 		obj["dx"] = m.DX
 		obj["dy"] = m.DY
 		obj["dt"] = m.DT

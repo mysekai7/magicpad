@@ -36,11 +36,12 @@ type GestureEngine struct {
 	sender                                          Sender
 	rotate                                          int
 	scale                                           float64
-	threeMode                                       string
 	pinchMode                                       string
 	edgeDeadZone                                    int
 	now                                             Clock
 	slots                                           map[int]TouchPoint
+	slotRawX, slotRawY                              map[int]int
+	slotHasX, slotHasY                              map[int]bool
 	currentSlot                                     int
 	active                                          bool
 	started                                         time.Time
@@ -87,7 +88,7 @@ type GestureEngine struct {
 }
 
 func NewGestureEngine(s Sender) *GestureEngine {
-	return &GestureEngine{sender: s, scale: 1.15, threeMode: "swipe", pinchMode: "apps", edgeDeadZone: 20, rightButtonMode: "right", primaryCode: KEY_PAGEUP, secondaryCode: KEY_PAGEDOWN, now: realClock{}, slots: map[int]TouchPoint{}, currentSlot: 0, shortcut: -1}
+	return &GestureEngine{sender: s, scale: 1.15, pinchMode: "apps", edgeDeadZone: 20, rightButtonMode: "right", primaryCode: KEY_PAGEUP, secondaryCode: KEY_PAGEDOWN, now: realClock{}, slots: map[int]TouchPoint{}, slotRawX: map[int]int{}, slotRawY: map[int]int{}, slotHasX: map[int]bool{}, slotHasY: map[int]bool{}, currentSlot: 0, shortcut: -1}
 }
 func (g *GestureEngine) SetPinchMode(v string) {
 	if v == "zoom" {
@@ -119,13 +120,9 @@ func (g *GestureEngine) SetEdgeDeadZone(v int) {
 		g.edgeDeadZone = v
 	}
 }
-func (g *GestureEngine) SetThreeMode(v string) {
-	if v == "swipe" {
-		g.threeMode = v
-	} else {
-		g.threeMode = "drag"
-	}
-}
+
+// SetThreeMode is retained as a no-op for compatibility with existing scripts.
+func (g *GestureEngine) SetThreeMode(_ string) {}
 func (g *GestureEngine) SetClock(c Clock) {
 	if c != nil {
 		g.now = c
@@ -182,27 +179,51 @@ func (g *GestureEngine) send(m Message) {
 	}
 }
 func (g *GestureEngine) ProcessEvent(e InputEvent) {
+	if g.slotRawX == nil {
+		g.slotRawX = map[int]int{}
+		g.slotRawY = map[int]int{}
+		g.slotHasX = map[int]bool{}
+		g.slotHasY = map[int]bool{}
+	}
 	switch e.Type {
 	case EV_ABS:
-		p := g.slots[g.currentSlot]
-		p.Slot = g.currentSlot
 		switch e.Code {
 		case ABS_MT_SLOT:
 			g.currentSlot = int(e.Value)
 			return
 		case ABS_MT_TRACKING_ID:
-			p.TrackingID = e.Value
 			if e.Value < 0 {
+				// Per Linux MT Protocol B, preserve slotRawX/slotRawY across lifts because
+				// the kernel omits unchanged axes on the next touch in the same slot.
 				delete(g.slots, g.currentSlot)
 			} else {
+				p := g.slots[g.currentSlot]
+				p.Slot = g.currentSlot
+				p.TrackingID = e.Value
+				if g.slotHasX[g.currentSlot] {
+					p.RawX = g.slotRawX[g.currentSlot]
+				}
+				if g.slotHasY[g.currentSlot] {
+					p.RawY = g.slotRawY[g.currentSlot]
+				}
 				g.slots[g.currentSlot] = p
 			}
 		case ABS_MT_POSITION_X:
-			p.RawX = int(e.Value)
-			g.slots[g.currentSlot] = p
+			v := int(e.Value)
+			g.slotRawX[g.currentSlot] = v
+			g.slotHasX[g.currentSlot] = true
+			if p, ok := g.slots[g.currentSlot]; ok {
+				p.RawX = v
+				g.slots[g.currentSlot] = p
+			}
 		case ABS_MT_POSITION_Y:
-			p.RawY = int(e.Value)
-			g.slots[g.currentSlot] = p
+			v := int(e.Value)
+			g.slotRawY[g.currentSlot] = v
+			g.slotHasY[g.currentSlot] = true
+			if p, ok := g.slots[g.currentSlot]; ok {
+				p.RawY = v
+				g.slots[g.currentSlot] = p
+			}
 		}
 	case EV_SYN:
 		switch e.Code {
@@ -210,6 +231,10 @@ func (g *GestureEngine) ProcessEvent(e InputEvent) {
 			g.frame()
 		case SYN_DROPPED:
 			g.slots = map[int]TouchPoint{}
+			g.slotRawX = map[int]int{}
+			g.slotRawY = map[int]int{}
+			g.slotHasX = map[int]bool{}
+			g.slotHasY = map[int]bool{}
 			g.Reset()
 			g.send(Message{Type: "cancel"})
 		}
@@ -225,6 +250,9 @@ func copyPoints(in map[int]TouchPoint) map[int]TouchPoint {
 func (g *GestureEngine) orientedPoints(in map[int]TouchPoint) map[int]TouchPoint {
 	out := make(map[int]TouchPoint, len(in))
 	for slot, p := range in {
+		if !g.slotHasX[slot] || !g.slotHasY[slot] {
+			continue
+		}
 		p.Slot = slot
 		p.X, p.Y, _, _ = Transform(p.RawX, p.RawY, g.rotate)
 		out[slot] = p
@@ -423,16 +451,6 @@ func (g *GestureEngine) frame() {
 
 	if g.active {
 		g.update(now, current)
-		if g.mode == "threeDrag" && n < 3 {
-			g.send(Message{Type: "dragEnd"})
-			g.mode = "threeDone"
-			g.cooldown = true
-		}
-		if g.mode == "threeSmart" && n < 3 {
-			g.send(Message{Type: "threeEnd"})
-			g.mode = "threeDone"
-			g.cooldown = true
-		}
 	}
 	if n == 0 && g.active {
 		g.finish(now)
@@ -502,6 +520,10 @@ func (g *GestureEngine) update(now time.Time, current map[int]TouchPoint) {
 			return
 		}
 		ddx, ddy := p.X-sp.X, p.Y-sp.Y
+		// Reject physically impossible single-frame coordinate teleports (>350px ≈ 30mm in one frame).
+		if math.Abs(float64(ddx)) > 350 || math.Abs(float64(ddy)) > 350 {
+			return
+		}
 		if g.dragLocked {
 			if now.Before(g.dragLockProbeUntil) {
 				return
@@ -639,13 +661,13 @@ func (g *GestureEngine) update(now time.Time, current map[int]TouchPoint) {
 			}
 			if g.scrollLock == "vertical" {
 				dx = 0
-				if math.Abs(g.scrollSumX) > 28 {
+				if math.Abs(g.scrollSumX) > 20 {
 					g.scrollLock = "free"
 					dx = cx - pcx
 				}
 			} else if g.scrollLock == "horizontal" {
 				dy = 0
-				if math.Abs(g.scrollSumY) > 28 {
+				if math.Abs(g.scrollSumY) > 20 {
 					g.scrollLock = "free"
 					dy = cy - pcy
 				}
@@ -686,28 +708,6 @@ func (g *GestureEngine) update(now time.Time, current map[int]TouchPoint) {
 				return
 			}
 		}
-		if g.threeMode == "drag" {
-			if g.mode == "" && travel > 20 {
-				g.mode = "threeDrag"
-				g.send(Message{Type: "dragStart", Button: "left"})
-			}
-			if g.mode == "threeDrag" {
-				pcx, pcy := centroid(g.prev)
-				g.send(Message{Type: "dragMove", DX: (cx - pcx) * g.scale, DY: (cy - pcy) * g.scale, DT: g.moveDT(now)})
-			}
-		}
-		if g.threeMode == "swipe" {
-			if g.mode == "" && travel > 16 {
-				g.mode = "threeSmart"
-				g.send(Message{Type: "threeStart"})
-				g.send(Message{Type: "threeMove", DX: dx * g.scale, DY: dy * g.scale, DT: g.moveDT(now)})
-			} else if g.mode == "threeSmart" {
-				pcx, pcy := centroid(g.prev)
-				if cx != pcx || cy != pcy {
-					g.send(Message{Type: "threeMove", DX: (cx - pcx) * g.scale, DY: (cy - pcy) * g.scale, DT: g.moveDT(now)})
-				}
-			}
-		}
 	}
 }
 func (g *GestureEngine) trimScrollSamples(now time.Time) {
@@ -743,18 +743,12 @@ func (g *GestureEngine) finish(now time.Time) {
 		g.send(Message{Type: "scrollEnd", VX: vx * ss, VY: vy * ss})
 		g.lastScrollEnd = now
 	}
-	if g.mode == "threeDrag" {
-		g.send(Message{Type: "dragEnd"})
-	}
-	if g.mode == "threeSmart" {
-		g.send(Message{Type: "threeEnd"})
-	}
 	if g.mode == "drag" {
 		g.send(Message{Type: "dragEnd"})
 	}
 	// A physDrag is owned by the physical button. Do not release it when a
 	// finger lifts; the button release below is the only dragEnd for it.
-	if g.mode == "pinch" || g.mode == "threeDrag" || g.mode == "threeSmart" || g.mode == "swipe" || g.mode == "drag" {
+	if g.mode == "pinch" || g.mode == "drag" {
 		g.cooldown = true
 	}
 	elapsed := now.Sub(g.started)
