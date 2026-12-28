@@ -2,13 +2,15 @@
 
 Turn a jailbroken **Kindle Oasis 2 (9th Gen)** into a low-latency macOS Magic Trackpad and an e-ink desk clock with live Mac/T3 telemetry. MagicPad uses only Swift and Go standard/platform APIs.
 
+![MagicPad Kindle Oasis 2 300 PPI E-Ink Desk Clock & Telemetry Dashboard](docs/kindle-dashboard.png)
+
 ## Highlights
 
 - Native macOS server using `Network`, `ApplicationServices`, `CoreGraphics`, and `AppKit`.
 - Kindle ARMv7 client using evdev multitouch, RFC 6455 WebSocket, and fbink rendering.
 - USBNetwork-first connectivity with optional Wi-Fi failover configured by the Kindle deployment script.
 - Pointer acceleration, multi-display clamping, continuous inertial scrolling, keyboard shortcuts, physical-button drag, and telemetry.
-- Smart **2-finger slide**: when the cursor is over a window titlebar/header, the gesture holds the left button and drags the window; everywhere else it remains normal inertial scrolling.
+- Smart **2-finger slide**: moves windows when over a titlebar/header, resizes/drags when over a window edge/corner or macOS resize/splitter/grab cursor (`↔`, `↕`, `⤢`, `✋`), and performs normal inertial scrolling elsewhere.
 - 3-finger tap remains middle click. Multi-finger grab/spread remain Apps/Show Desktop gestures.
 
 ## Architecture
@@ -22,6 +24,8 @@ Turn a jailbroken **Kindle Oasis 2 (9th Gen)** into a low-latency macOS Magic Tr
 ```
 
 ## Quick Start
+
+> **Installing with an AI Agent?** Point Claude Code, Codex, Cursor, or Antigravity to [`AGENTS.md`](AGENTS.md) and ask: *"Read `AGENTS.md` and install MagicPad for my Mac and Kindle."* It includes preflight checks, exact human-in-the-loop checkpoints (like macOS Accessibility), and hardware troubleshooting.
 
 ### 1. Build and install the macOS server
 
