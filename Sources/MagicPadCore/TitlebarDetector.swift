@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Foundation
 import CoreGraphics
 import ApplicationServices
@@ -26,6 +27,90 @@ public extension TitlebarDetecting {
     }
 }
 
+public protocol CursorDetecting: Sendable {
+    func isDraggableSystemCursor() -> Bool
+}
+
+public final class SystemCursorDetector: CursorDetecting, @unchecked Sendable {
+    private struct Bucket: Hashable {
+        let width: Int
+        let height: Int
+        let hotX: Int
+        let hotY: Int
+    }
+
+    private let lock = NSLock()
+    private var cachedSignatures: [Bucket: Set<Data>]?
+
+    public init() {}
+
+    public func isDraggableSystemCursor() -> Bool {
+        // `NSCursor.currentSystem` is the only public API for reading the global cursor;
+        // if a future macOS release returns nil, callers gracefully fall back to CGWindow border/titlebar geometry.
+        guard let cursor = NSCursor.currentSystem else { return false }
+        return matches(cursor)
+    }
+
+    public func matches(_ cursor: NSCursor) -> Bool {
+        let signatures = loadSignatures()
+        let bucket = Self.bucket(for: cursor)
+        guard let expectedHashes = signatures[bucket], !expectedHashes.isEmpty else { return false }
+        guard let digest = Self.digest(for: cursor) else { return false }
+        return expectedHashes.contains(digest)
+    }
+
+    private func loadSignatures() -> [Bucket: Set<Data>] {
+        lock.lock()
+        defer { lock.unlock() }
+        if let cachedSignatures { return cachedSignatures }
+
+        var cursors: [NSCursor] = [
+            .openHand, .closedHand,
+            .resizeLeftRight, .resizeUpDown,
+            .resizeLeft, .resizeRight, .resizeUp, .resizeDown
+        ]
+        if #available(macOS 15.0, *) {
+            cursors.append(.columnResize)
+            cursors.append(.columnResize(directions: .left))
+            cursors.append(.columnResize(directions: .right))
+            cursors.append(.rowResize)
+            cursors.append(.rowResize(directions: .up))
+            cursors.append(.rowResize(directions: .down))
+            let positions: [NSCursor.FrameResizePosition] = [
+                .top, .bottom, .left, .right,
+                .topLeft, .topRight, .bottomLeft, .bottomRight
+            ]
+            for pos in positions {
+                cursors.append(.frameResize(position: pos, directions: .all))
+                cursors.append(.frameResize(position: pos, directions: .inward))
+                cursors.append(.frameResize(position: pos, directions: .outward))
+            }
+        }
+
+        var map = [Bucket: Set<Data>]()
+        for cursor in cursors {
+            guard let digest = Self.digest(for: cursor) else { continue }
+            map[Self.bucket(for: cursor), default: []].insert(digest)
+        }
+        cachedSignatures = map
+        return map
+    }
+
+    private static func bucket(for cursor: NSCursor) -> Bucket {
+        Bucket(
+            width: Int(cursor.image.size.width.rounded()),
+            height: Int(cursor.image.size.height.rounded()),
+            hotX: Int(cursor.hotSpot.x.rounded()),
+            hotY: Int(cursor.hotSpot.y.rounded())
+        )
+    }
+
+    private static func digest(for cursor: NSCursor) -> Data? {
+        guard let tiff = cursor.image.tiffRepresentation else { return nil }
+        return Data(SHA256.hash(data: tiff))
+    }
+}
+
 public enum TitlebarDetector {
     private static let trafficLightSubroles: Set<String> = [
         "AXCloseButton", "AXMinimizeButton", "AXFullScreenButton", "AXZoomButton"
@@ -36,6 +121,37 @@ public enum TitlebarDetector {
         "AXTextField", "AXSearchField", "AXComboBox", "AXTextArea", "AXMenu",
         "AXMenuItem", "AXMenuBar", "AXMenuBarItem", "AXScrollBar", "AXSlider"
     ]
+
+    public static func isFullScreenFrame(_ windowFrame: CGRect, displayBounds: [CGRect]) -> Bool {
+        displayBounds.contains(where: { display in
+            windowFrame.minX <= display.minX + 1 &&
+            windowFrame.minY <= display.minY + 1 &&
+            windowFrame.width >= display.width - 2 &&
+            windowFrame.height >= display.height - 2
+        })
+    }
+
+    public static func isOnResizeBorder(
+        point: CGPoint,
+        windowFrame: CGRect?,
+        windowSubrole: String?,
+        hitRole: String?,
+        ancestorRoles: [String],
+        isFullScreen: Bool,
+        displayBounds: [CGRect] = [],
+        margin: CGFloat = 6
+    ) -> Bool {
+        guard !isFullScreen, let windowFrame, windowSubrole != "AXDesktop" else { return false }
+        guard windowFrame.width > margin * 4, windowFrame.height > margin * 4 else { return false }
+        guard !isFullScreenFrame(windowFrame, displayBounds: displayBounds) else { return false }
+        guard !rejectedRoles.contains(hitRole ?? ""),
+              !ancestorRoles.contains(where: { rejectedRoles.contains($0) }) else {
+            return false
+        }
+        let outer = windowFrame.insetBy(dx: -margin, dy: -margin)
+        let inner = windowFrame.insetBy(dx: margin, dy: margin)
+        return outer.contains(point) && !inner.contains(point)
+    }
 
     public static func shouldDragWindow(
         point: CGPoint,
@@ -48,14 +164,7 @@ public enum TitlebarDetector {
         displayBounds: [CGRect] = []
     ) -> Bool {
         guard !isFullScreen, let windowFrame, windowSubrole != "AXDesktop" else { return false }
-        if displayBounds.contains(where: { display in
-            windowFrame.minX <= display.minX + 1 &&
-            windowFrame.minY <= display.minY + 1 &&
-            windowFrame.width >= display.width - 2 &&
-            windowFrame.height >= display.height - 2
-        }) {
-            return false
-        }
+        guard !isFullScreenFrame(windowFrame, displayBounds: displayBounds) else { return false }
         guard !trafficLightSubroles.contains(hitSubrole ?? ""),
               !rejectedRoles.contains(hitRole ?? ""),
               !ancestorRoles.contains(where: { rejectedRoles.contains($0) }) else {
@@ -78,9 +187,11 @@ public enum TitlebarDetector {
 
 public final class AXTitlebarDetector: TitlebarDetecting, @unchecked Sendable {
     private let systemWide: AXUIElement
+    private let cursorDetector: CursorDetecting
     private let messagingTimeout: Float = 0.05
 
-    public init() {
+    public init(cursorDetector: CursorDetecting = SystemCursorDetector()) {
+        self.cursorDetector = cursorDetector
         systemWide = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(systemWide, messagingTimeout)
     }
@@ -90,9 +201,15 @@ public final class AXTitlebarDetector: TitlebarDetecting, @unchecked Sendable {
     }
 
     public func draggableWindowTarget(at point: CGPoint) -> WindowDragTarget? {
-        // CGWindowList is fast and still identifies Electron/Chromium windows
-        // when their accessibility tree does not expose AXWindow consistently.
-        let cgWindow = frontmostWindow(containing: point)
+        // 1. System resize/splitter/grab cursor (openHand, closedHand, resize*, frameResize):
+        // always route to native left-mouse drag so edges, splitters, and draggable items work directly.
+        if cursorDetector.isDraggableSystemCursor() {
+            return WindowDragTarget(axWindow: nil, origin: .zero, pid: nil)
+        }
+
+        // 2. CGWindowList is fast and still identifies Electron/Chromium windows
+        // even when their accessibility tree does not expose AXWindow consistently.
+        let cgWindow = frontmostWindow(near: point, margin: 6)
         let cgWindowFrame = cgWindow?.frame
 
         var hitRole: String?
@@ -145,21 +262,37 @@ public final class AXTitlebarDetector: TitlebarDetecting, @unchecked Sendable {
         }
 
         let resolvedFrame = axWindowFrame ?? cgWindowFrame
+        let resolvedSubrole = windowSubrole ?? (hitRole == "AXDesktop" ? "AXDesktop" : nil)
+        let displays = activeDisplayBounds()
+
+        // 3. Geometric window border/corner fallback (±6pt) for Electron/Qt apps using custom resize cursors.
+        if TitlebarDetector.isOnResizeBorder(
+            point: point,
+            windowFrame: resolvedFrame,
+            windowSubrole: resolvedSubrole,
+            hitRole: hitRole,
+            ancestorRoles: ancestorRoles,
+            isFullScreen: isFullScreen,
+            displayBounds: displays
+        ) {
+            return WindowDragTarget(axWindow: nil, origin: .zero, pid: cgWindow?.pid)
+        }
+
+        // 4. Window titlebar / toolbar move.
         guard TitlebarDetector.shouldDragWindow(
             point: point,
             hitRole: hitRole,
             hitSubrole: hitSubrole,
             ancestorRoles: ancestorRoles,
             windowFrame: resolvedFrame,
-            windowSubrole: windowSubrole ?? (hitRole == "AXDesktop" ? "AXDesktop" : nil),
+            windowSubrole: resolvedSubrole,
             isFullScreen: isFullScreen,
-            displayBounds: activeDisplayBounds()
+            displayBounds: displays
         ) else {
             return nil
         }
 
-        // Resolve the AppKit NSWindow AX handle (works even on Electron/T3 Code where
-        // `-webkit-app-region: no-drag` blocks synthetic left-mouse dragging).
+        // Resolve the AppKit NSWindow AX handle for smooth direct window moves.
         let targetWindow = axWindow ?? cgWindow.flatMap { findAXWindow(pid: $0.pid, matching: $0.frame) }
         if let targetWindow {
             AXUIElementSetMessagingTimeout(targetWindow, 0.03)
@@ -197,20 +330,25 @@ public final class AXTitlebarDetector: TitlebarDetecting, @unchecked Sendable {
         return windows.count == 1 ? windows[0] : nil
     }
 
-    private func frontmostWindow(containing point: CGPoint) -> (pid: pid_t, frame: CGRect)? {
+    private func frontmostWindow(near point: CGPoint, margin: CGFloat) -> (pid: pid_t, frame: CGRect)? {
         guard let windows = CGWindowListCopyWindowInfo(
             [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID
         ) as? [[String: Any]] else { return nil }
+        var borderFallback: (pid: pid_t, frame: CGRect)?
         for info in windows {
             guard let layer = info[kCGWindowLayer as String] as? NSNumber, layer.intValue == 0,
                   let alpha = info[kCGWindowAlpha as String] as? NSNumber, alpha.doubleValue > 0,
                   let pidNum = info[kCGWindowOwnerPID as String] as? NSNumber,
                   let bounds = info[kCGWindowBounds as String] as? [String: Any],
-                  let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary),
-                  rect.contains(point) else { continue }
-            return (pid_t(pidNum.int32Value), rect)
+                  let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { continue }
+            if rect.contains(point) {
+                return (pid_t(pidNum.int32Value), rect)
+            }
+            if borderFallback == nil && rect.insetBy(dx: -margin, dy: -margin).contains(point) {
+                borderFallback = (pid_t(pidNum.int32Value), rect)
+            }
         }
-        return nil
+        return borderFallback
     }
 
     private func activeDisplayBounds() -> [CGRect] {

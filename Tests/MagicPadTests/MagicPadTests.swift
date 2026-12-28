@@ -232,6 +232,47 @@ final class TitlebarDetectorTests: XCTestCase {
         XCTAssertFalse(TitlebarDetector.shouldDragWindow(point: CGPoint(x: 200, y: 120), hitRole: "AXGroup", hitSubrole: nil, ancestorRoles: ["AXTextField", "AXToolbar"], windowFrame: frame, windowSubrole: "AXStandardWindow", isFullScreen: false))
         XCTAssertFalse(TitlebarDetector.shouldDragWindow(point: CGPoint(x: 200, y: 120), hitRole: "AXGroup", hitSubrole: nil, ancestorRoles: [], windowFrame: frame, windowSubrole: "AXDesktop", isFullScreen: false))
     }
+
+    func testResizeBorderDetectionAndRejections() {
+        // Left, right, top, bottom edges and corners (both slightly inside and slightly outside ±6pt)
+        XCTAssertTrue(TitlebarDetector.isOnResizeBorder(point: CGPoint(x: 100, y: 300), windowFrame: frame, windowSubrole: "AXStandardWindow", hitRole: "AXWindow", ancestorRoles: [], isFullScreen: false))
+        XCTAssertTrue(TitlebarDetector.isOnResizeBorder(point: CGPoint(x: 96, y: 300), windowFrame: frame, windowSubrole: "AXStandardWindow", hitRole: nil, ancestorRoles: [], isFullScreen: false))
+        XCTAssertTrue(TitlebarDetector.isOnResizeBorder(point: CGPoint(x: 902, y: 702), windowFrame: frame, windowSubrole: "AXStandardWindow", hitRole: nil, ancestorRoles: [], isFullScreen: false))
+        XCTAssertTrue(TitlebarDetector.isOnResizeBorder(point: CGPoint(x: 500, y: 103), windowFrame: frame, windowSubrole: "AXStandardWindow", hitRole: "AXGroup", ancestorRoles: [], isFullScreen: false))
+        // Interior (>6pt from edges) and far outside (>6pt outside) must NOT match
+        XCTAssertFalse(TitlebarDetector.isOnResizeBorder(point: CGPoint(x: 200, y: 300), windowFrame: frame, windowSubrole: "AXStandardWindow", hitRole: "AXGroup", ancestorRoles: [], isFullScreen: false))
+        XCTAssertFalse(TitlebarDetector.isOnResizeBorder(point: CGPoint(x: 90, y: 300), windowFrame: frame, windowSubrole: "AXStandardWindow", hitRole: nil, ancestorRoles: [], isFullScreen: false))
+        // Scrollbar, fullscreen, and desktop must be rejected
+        XCTAssertFalse(TitlebarDetector.isOnResizeBorder(point: CGPoint(x: 896, y: 300), windowFrame: frame, windowSubrole: "AXStandardWindow", hitRole: "AXScrollBar", ancestorRoles: [], isFullScreen: false))
+        XCTAssertFalse(TitlebarDetector.isOnResizeBorder(point: CGPoint(x: 100, y: 300), windowFrame: frame, windowSubrole: "AXStandardWindow", hitRole: "AXWindow", ancestorRoles: [], isFullScreen: true))
+        XCTAssertFalse(TitlebarDetector.isOnResizeBorder(point: CGPoint(x: 100, y: 300), windowFrame: frame, windowSubrole: "AXDesktop", hitRole: "AXDesktop", ancestorRoles: [], isFullScreen: false))
+    }
+
+    func testDraggableCursorShortCircuitsToLeftMouseDragTarget() {
+        struct AlwaysDraggableCursor: CursorDetecting {
+            func isDraggableSystemCursor() -> Bool { true }
+        }
+        let detector = AXTitlebarDetector(cursorDetector: AlwaysDraggableCursor())
+        let target = detector.draggableWindowTarget(at: CGPoint(x: -9999, y: -9999))
+        XCTAssertNotNil(target)
+        XCTAssertNil(target?.axWindow)
+    }
+
+    func testSystemCursorDetectorMatchesResizeAndGrabCursorsOnly() {
+        let detector = SystemCursorDetector()
+        XCTAssertTrue(detector.matches(.openHand))
+        XCTAssertTrue(detector.matches(.closedHand))
+        XCTAssertTrue(detector.matches(.resizeLeftRight))
+        XCTAssertTrue(detector.matches(.resizeUpDown))
+        if #available(macOS 15.0, *) {
+            XCTAssertTrue(detector.matches(.columnResize(directions: .left)))
+            XCTAssertTrue(detector.matches(.rowResize(directions: .down)))
+            XCTAssertTrue(detector.matches(.frameResize(position: .topLeft, directions: .all)))
+        }
+        XCTAssertFalse(detector.matches(.arrow))
+        XCTAssertFalse(detector.matches(.iBeam))
+        XCTAssertFalse(detector.matches(.pointingHand))
+    }
 }
 
 final class ScrollGestureRouterTests: XCTestCase {

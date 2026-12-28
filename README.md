@@ -59,7 +59,7 @@ Use `ROTATE`, `WIFI_IP`, `MAC_IP`, `PORT`, and `TOKEN_FILE` environment variable
 | :--- | :--- |
 | **1-finger move / tap** | Move cursor / left click, including native double/triple click tracking |
 | **Double-tap + slide** | Optional drag-lock selection gesture |
-| **2-finger slide** | Smart routing: titlebar/header → window drag; elsewhere → inertial scrolling with axis lock |
+| **2-finger slide** | Smart routing: over a resize/splitter/grab cursor or window edge/corner → resize/drag directly; over a window titlebar/header → move window; elsewhere → inertial scrolling with axis lock |
 | **2-finger tap** | Right click |
 | **3-finger tap** | Middle click |
 | **Multi-finger grab** | Open macOS Apps / Launchpad |
