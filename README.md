@@ -2,7 +2,9 @@
 
 Turn an idle **Kindle (e.g. Kindle Oasis 2)**, **iPhone**, or **Android phone** into a low-latency macOS **Magic Trackpad** — with **zero third-party dependencies** across Swift, Go, and Web.
 
-On Kindle Oasis 2, MagicPad also transforms the matte 300 PPI e-ink screen into a **minimalist desk clock + hardware-button trackpad** with zero burn-in and ~1.5 ms USB wired latency.
+On Kindle Oasis 2, MagicPad also transforms the matte 300 PPI e-ink screen into a **minimalist desk clock + live Mac & T3 Code telemetry dashboard + hardware-button trackpad** with zero burn-in and ~1.5 ms USB wired latency.
+
+![MagicPad Kindle Oasis 2 300 PPI E-Ink Desk Clock & Telemetry Dashboard](docs/kindle-dashboard.png)
 
 ---
 
