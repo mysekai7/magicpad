@@ -35,7 +35,7 @@ SSH_ARGS="-o StrictHostKeyChecking=accept-new -o ConnectTimeout=5"
 
 echo "Deploying to Kindle at root@$KINDLE_IP..."
 # shellcheck disable=SC2086
-ssh $SSH_ARGS "root@$KINDLE_IP" 'mkdir -p /mnt/us/extensions/magicpad/bin && (/mnt/us/extensions/magicpad/bin/stop.sh 2>/dev/null || true)'
+ssh $SSH_ARGS "root@$KINDLE_IP" 'mkdir -p /mnt/us/extensions/magicpad/bin && (/mnt/us/extensions/magicpad/bin/stop.sh 2>/dev/null || true); i=0; while ps | grep -v grep | grep -q magicpad-kindle && [ "$i" -lt 20 ]; do usleep 100000 2>/dev/null || sleep 1; i=$((i+1)); done'
 # shellcheck disable=SC2086
 scp $SSH_ARGS "$REPO_ROOT/kindle-client/kual/config.xml" "$REPO_ROOT/kindle-client/kual/menu.json" "root@$KINDLE_IP:/mnt/us/extensions/magicpad/"
 # shellcheck disable=SC2086

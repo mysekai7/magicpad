@@ -57,30 +57,33 @@ type renderRequest struct {
 }
 
 type Display struct {
-	enabled    bool
-	mu         sync.Mutex
-	path       string
-	rotate     int
-	three      string
-	status     bool
-	linkLabel  string
-	lightLabel string
-	loc        *time.Location
-	reqCh      chan renderRequest
-	stopCh     chan struct{}
-	doneCh     chan struct{}
-	started    bool
-	stopped    bool
-	telemetry  *Telemetry
+	enabled       bool
+	mu            sync.Mutex
+	path          string
+	fbRotatePath  string
+	savedFBRotate string
+	rotate        int
+	three         string
+	status        bool
+	linkLabel     string
+	lightLabel    string
+	loc           *time.Location
+	reqCh         chan renderRequest
+	stopCh        chan struct{}
+	doneCh        chan struct{}
+	started       bool
+	stopped       bool
+	telemetry     *Telemetry
 }
 
 func NewDisplay(enabled bool) *Display {
 	return &Display{
-		enabled:    enabled,
-		path:       "/mnt/us/usbnet/bin/fbink",
-		three:      "swipe",
-		lightLabel: LightLow.Label(),
-		loc:        time.FixedZone("LOCAL", 8*3600),
+		enabled:      enabled,
+		path:         "/mnt/us/usbnet/bin/fbink",
+		fbRotatePath: "/sys/class/graphics/fb0/rotate",
+		three:        "swipe",
+		lightLabel:   LightLow.Label(),
+		loc:          time.FixedZone("LOCAL", 8*3600),
 	}
 }
 
@@ -524,11 +527,35 @@ func (d *Display) enqueue(req renderRequest) {
 	}
 }
 
+func (d *Display) normalizeFBRotation() {
+	if !d.enabled || d.fbRotatePath == "" {
+		return
+	}
+	b, err := os.ReadFile(d.fbRotatePath)
+	if err != nil {
+		return
+	}
+	cur := strings.TrimSpace(string(b))
+	if cur != "" && cur != "0" {
+		d.savedFBRotate = cur
+		_ = os.WriteFile(d.fbRotatePath, []byte("0\n"), 0o644)
+	}
+}
+
+func (d *Display) restoreFBRotation() {
+	if !d.enabled || d.fbRotatePath == "" || d.savedFBRotate == "" {
+		return
+	}
+	_ = os.WriteFile(d.fbRotatePath, []byte(d.savedFBRotate+"\n"), 0o644)
+	d.savedFBRotate = ""
+}
+
 func (d *Display) Start(rotate int) {
 	d.mu.Lock()
 	d.rotate = rotate
 	d.status = false
 	d.stopped = false
+	d.normalizeFBRotation()
 	if d.enabled && !d.started {
 		d.reqCh = make(chan renderRequest, 1)
 		d.stopCh = make(chan struct{})
@@ -625,6 +652,9 @@ func (d *Display) Stop() {
 		close(stopCh)
 		<-doneCh
 	}
+	d.mu.Lock()
+	d.restoreFBRotation()
+	d.mu.Unlock()
 	if d.enabled {
 		d.run("-c", "-f")
 	}

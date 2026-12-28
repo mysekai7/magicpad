@@ -130,3 +130,23 @@ func TestDisplayTelemetryClearedOnDisconnectAndIgnoredWhileDisconnected(t *testi
 		t.Fatalf("expected late telemetry after disconnect to be ignored, got %+v", d.telemetry)
 	}
 }
+
+func TestDisplayNormalizesAndRestoresFBRotation(t *testing.T) {
+	fbRot := filepath.Join(t.TempDir(), "rotate")
+	if err := os.WriteFile(fbRot, []byte("2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d := NewDisplay(true)
+	d.path = filepath.Join(t.TempDir(), "nonexistent-fbink")
+	d.fbRotatePath = fbRot
+	d.Start(90)
+	got, _ := os.ReadFile(fbRot)
+	if string(got) != "0\n" {
+		t.Fatalf("expected fb rotate normalized to 0, got %q", string(got))
+	}
+	d.Stop()
+	got, _ = os.ReadFile(fbRot)
+	if string(got) != "2\n" {
+		t.Fatalf("expected fb rotate restored to 2, got %q", string(got))
+	}
+}
