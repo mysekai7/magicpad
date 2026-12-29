@@ -35,7 +35,16 @@ func main() {
 	lightMode := flag.String("light", "low", "")
 	lightFile := flag.String("light-file", "/mnt/us/extensions/magicpad/light_mode", "")
 	debugStats := flag.Bool("debug-stats", false, "")
+	logFile := flag.String("log-file", "", "")
 	flag.Parse()
+	lifecycle, err := NewLifecycleLogger(*logFile)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "lifecycle log open failed:", err)
+		return
+	}
+	lifecycle.Start(*rotate)
+	stopReason := "return"
+	defer func() { lifecycle.Stop(stopReason) }()
 	if *token == "" {
 		if b, e := os.ReadFile(*tokenFile); e == nil {
 			*token = strings.TrimSpace(string(b))
@@ -101,7 +110,7 @@ func main() {
 	powerReader := NewSysfsPowerReader("")
 	ws.SetUSBOnlineFunc(func() bool {
 		info := powerReader.Read()
-		return !info.Known || info.USBOnline
+		return !info.USBKnown || info.USBOnline
 	})
 	bat := powerReader.Read()
 	display := NewDisplay(!*noDisplay)
@@ -121,6 +130,7 @@ func main() {
 	}
 	linkCh := make(chan linkEvent, 8)
 	ws.SetLinkCallback(func(connected bool, label string) {
+		lifecycle.Link(connected, label)
 		display.LinkStatus(connected, label)
 		select {
 		case linkCh <- linkEvent{connected: connected, label: label}:
@@ -246,6 +256,9 @@ func main() {
 	linkLabel := ""
 	disconnectedSince := time.Now()
 	prevUSBOnline := bat.USBOnline
+	if bat.USBKnown {
+		lifecycle.USB(bat.USBOnline)
+	}
 	currentPowerState := PowerActive
 	policy := &PowerPolicy{state: currentPowerState}
 	applyPowerState := func(next PowerState) {
@@ -254,6 +267,7 @@ func main() {
 		}
 		previous := currentPowerState
 		currentPowerState = next
+		lifecycle.Power(previous, next, bat.Capacity, bat.ExternalPower, bat.USBOnline)
 		switch next {
 		case PowerActive:
 			ws.SetSuspended(false)
@@ -316,6 +330,9 @@ func main() {
 		case <-powerTicker.C:
 			bat = powerReader.Read()
 			display.SetBattery(bat)
+			if bat.USBKnown {
+		lifecycle.USB(bat.USBOnline)
+	}
 			usbJustOnline := bat.USBOnline && !prevUSBOnline
 			prevUSBOnline = bat.USBOnline
 			evaluatePower(time.Now())
@@ -330,9 +347,11 @@ func main() {
 		}():
 			stats.PrintSummary()
 		case <-sigCh:
+			stopReason = "signal"
 			eng.send(Message{Type: "cancel"})
 			return
 		case <-exitCh:
+			stopReason = "gesture"
 			eng.send(Message{Type: "cancel"})
 			return
 		}

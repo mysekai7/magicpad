@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"strconv"
 	"strings"
@@ -10,10 +11,12 @@ import (
 // BatteryInfo is the local Kindle power snapshot. Capacity is -1 when it could
 // not be read (which is normal on non-Kindle development hosts).
 type BatteryInfo struct {
-	Capacity  int
-	Charging  bool
-	USBOnline bool
-	Known     bool
+	Capacity      int
+	Charging      bool
+	ExternalPower bool
+	USBOnline     bool
+	USBKnown      bool
+	Known         bool
 }
 
 type PowerReader interface {
@@ -40,35 +43,58 @@ func (r SysfsPowerReader) path(parts ...string) string {
 	return p
 }
 
-func (r SysfsPowerReader) read(path string) (string, bool) {
+func (r SysfsPowerReader) read(path string) (string, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return "", false
+		return "", err
 	}
-	return strings.TrimSpace(string(b)), true
+	return strings.TrimSpace(string(b)), nil
 }
 
 func (r SysfsPowerReader) Read() BatteryInfo {
 	info := BatteryInfo{Capacity: -1}
-	capacity, okCapacity := r.read(r.path("class", "power_supply", "max77796-battery", "capacity"))
-	status, okStatus := r.read(r.path("class", "power_supply", "max77796-battery", "status"))
-	online, okOnline := r.read(r.path("class", "power_supply", "max77796-charger", "online"))
+	capacity, capacityErr := r.read(r.path("class", "power_supply", "max77796-battery", "capacity"))
+	status, statusErr := r.read(r.path("class", "power_supply", "max77796-battery", "status"))
+	chargerOnline, chargerOnlineErr := r.read(r.path("class", "power_supply", "max77796-charger", "online"))
+	chargerStatus, chargerStatusErr := r.read(r.path("class", "power_supply", "max77796-charger", "status"))
+	operstate, operstateErr := r.read(r.path("class", "net", "usb0", "operstate"))
+	carrier, carrierErr := r.read(r.path("class", "net", "usb0", "carrier"))
+
+	okCapacity := capacityErr == nil
+	okStatus := statusErr == nil
 	validCapacity := false
 	if okCapacity {
-		if value, err := strconv.Atoi(capacity); err == nil {
+		if value, err := strconv.Atoi(capacity); err == nil && value >= 0 {
+			if value > 100 {
+				value = 100
+			}
 			info.Capacity = value
-			validCapacity = value >= 0
+			validCapacity = true
 		}
 	}
 	if okStatus {
-		info.Charging = status == "Charging" || status == "Full"
+		info.Charging = status == "Charging"
 	}
-	if okOnline {
-		info.USBOnline = online == "1"
-	}
-	info.Known = validCapacity && okStatus && okOnline
+	info.ExternalPower = (okStatus && status == "Charging") ||
+		(chargerOnlineErr == nil && chargerOnline == "1") ||
+		(okStatus && status == "Full" &&
+			((chargerStatusErr == nil && chargerStatus == "Full") || (carrierErr == nil && carrier == "1")))
+	info.Known = validCapacity && okStatus
 	if !info.Known {
 		info.Capacity = -1
+	}
+
+	if operstateErr == nil && operstate == "down" {
+		info.USBKnown = true
+		return info
+	}
+	if carrierErr == nil {
+		info.USBKnown = true
+		info.USBOnline = carrier == "1" && (operstateErr != nil || operstate == "up" || operstate == "unknown")
+		return info
+	}
+	if errors.Is(carrierErr, os.ErrNotExist) {
+		info.USBKnown = okCapacity || okStatus
 	}
 	return info
 }
@@ -89,6 +115,21 @@ type PowerPolicy struct {
 	sleepEnteredAt time.Time
 }
 
+func (s PowerState) String() string {
+	switch s {
+	case PowerActive:
+		return "active"
+	case PowerWirelessIdle:
+		return "wireless_idle"
+	case PowerDisconnectedStandby:
+		return "disconnected_standby"
+	case PowerLowBatterySleep:
+		return "low_battery_sleep"
+	default:
+		return "active"
+	}
+}
+
 func (p *PowerPolicy) Evaluate(now time.Time, bat BatteryInfo, connected bool, linkLabel string, lastInputAt time.Time, disconnectedSince time.Time) PowerState {
 	if !bat.Known && p.state == PowerLowBatterySleep {
 		// Fail closed: transient sysfs read errors must not exit low-battery sleep.
@@ -96,7 +137,7 @@ func (p *PowerPolicy) Evaluate(now time.Time, bat BatteryInfo, connected bool, l
 	}
 	if bat.Known {
 		if p.state == PowerLowBatterySleep {
-			if bat.USBOnline || bat.Charging || bat.Capacity > 20 {
+			if bat.ExternalPower || bat.Capacity > 20 {
 				p.state = PowerActive
 				return p.state
 			}
@@ -108,7 +149,7 @@ func (p *PowerPolicy) Evaluate(now time.Time, bat BatteryInfo, connected bool, l
 			}
 			return p.state
 		}
-		if !bat.USBOnline && !bat.Charging && bat.Capacity >= 0 {
+		if !bat.ExternalPower && bat.Capacity >= 0 {
 			if bat.Capacity <= 8 || (bat.Capacity <= 15 && (!connected || elapsedAtLeast(now, lastInputAt, 30*time.Second))) {
 				p.state = PowerLowBatterySleep
 				p.sleepEnteredAt = now
@@ -120,7 +161,7 @@ func (p *PowerPolicy) Evaluate(now time.Time, bat BatteryInfo, connected bool, l
 		p.state = PowerDisconnectedStandby
 		return p.state
 	}
-	if connected && linkLabel != "USB" && !bat.USBOnline && !bat.Charging && elapsedAtLeast(now, lastInputAt, 60*time.Second) {
+	if connected && linkLabel != "USB" && !bat.ExternalPower && elapsedAtLeast(now, lastInputAt, 60*time.Second) {
 		p.state = PowerWirelessIdle
 		return p.state
 	}

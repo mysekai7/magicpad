@@ -10,6 +10,31 @@ cd "$REPO_ROOT"
 echo "Building MagicPad (release)..."
 swift build -c release
 
+launchctl bootout "gui/$(id -u)" "$PLIST" 2>/dev/null || true
+APP_EXE="$APP/Contents/MacOS/MagicPad"
+find_magicpad_pids() {
+    ps -u "$(id -u)" -o pid=,command= | awk -v exe="$APP_EXE" '
+        { pid = $1; $1 = ""; sub(/^[[:space:]]+/, "", $0)
+          if ($0 == exe || index($0, exe " ") == 1) print pid }
+    '
+}
+ORPHAN_PIDS=$(find_magicpad_pids)
+for PID in $ORPHAN_PIDS; do
+    kill -TERM "$PID" 2>/dev/null || true
+done
+if [ -n "$ORPHAN_PIDS" ]; then
+    i=0
+    while [ "$i" -lt 20 ] && [ -n "$(find_magicpad_pids)" ]; do
+        sleep 0.1
+        i=$((i + 1))
+    done
+    for PID in $ORPHAN_PIDS; do
+        if find_magicpad_pids | grep -Fx "$PID" >/dev/null 2>&1; then
+            kill -KILL "$PID" 2>/dev/null || true
+        fi
+    done
+fi
+
 echo "Packaging $APP..."
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
 cp -f .build/release/MagicPad "$APP/Contents/MacOS/MagicPad"
@@ -65,7 +90,6 @@ cat > "$PLIST" <<EOF
 </plist>
 EOF
 
-launchctl bootout "gui/$(id -u)" "$PLIST" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" "$PLIST"
 
 echo "Installed and started com.local.magicpad."

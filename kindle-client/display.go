@@ -408,7 +408,7 @@ func renderUIImageWithLinkBattery(path string, rotate int, connected bool, linkL
 	if err != nil {
 		return err
 	}
-	if err := png.Encode(f, img); err != nil {
+	if err := (&png.Encoder{CompressionLevel: png.BestSpeed}).Encode(f, img); err != nil {
 		_ = f.Close()
 		_ = os.Remove(tmpPath)
 		return err
@@ -743,7 +743,7 @@ func (d *Display) SetBattery(bat BatteryInfo) {
 	d.battery = bat
 	firstKnown := !previous.Known && bat.Known
 	capacityChanged := previous.Known && bat.Known && previous.Capacity != bat.Capacity
-	chargingChanged := previous.Known && bat.Known && (previous.Charging != bat.Charging || previous.USBOnline != bat.USBOnline)
+	chargingChanged := previous.Known && bat.Known && (previous.Charging != bat.Charging || previous.ExternalPower != bat.ExternalPower)
 	lowAlertChanged := previous.Known && bat.Known && (previous.Capacity <= 20) != (bat.Capacity <= 20)
 	due := d.lastBatteryRender.IsZero() || time.Since(d.lastBatteryRender) >= time.Minute
 	started := d.started

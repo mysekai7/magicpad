@@ -43,7 +43,7 @@ fi
 TOKEN=/mnt/us/extensions/magicpad/token
 ROTATE=${1:-90}
 THREE=${2:-swipe}
-set -- "$ROOT/bin/magicpad-kindle" --host "$HOSTS" --port "$PORT" --token-file "$TOKEN" --rotate "$ROTATE" --three "$THREE"
+set -- "$ROOT/bin/magicpad-kindle" --host "$HOSTS" --port "$PORT" --token-file "$TOKEN" --rotate "$ROTATE" --three "$THREE" --log-file "$LOG"
 [ "$DRAG_LOCK" = 1 ] && set -- "$@" --drag-lock
 [ "$DOUBLE_TAP_DRAG" = 1 ] && set -- "$@" --double-tap-drag
 [ "$DEBUG" = 1 ] && set -- "$@" --debug-stats

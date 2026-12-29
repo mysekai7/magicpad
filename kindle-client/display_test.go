@@ -255,10 +255,19 @@ func TestDisplaySetBatterySuppressesStandbyPercentageChurn(t *testing.T) {
 	}
 
 	// Plugging in USB charger MUST enqueue a redraw so CHG badge updates.
-	d.SetBattery(BatteryInfo{Known: true, Capacity: 49, Charging: true, USBOnline: true})
+	d.SetBattery(BatteryInfo{Known: true, Capacity: 49, Charging: true, ExternalPower: true, USBOnline: true})
 	select {
 	case <-d.reqCh:
 	default:
 		t.Fatalf("expected redraw when charging state changed")
+	}
+
+	// A full battery remains externally powered but is no longer charging;
+	// this must redraw promptly from CHG to BAT.
+	d.SetBattery(BatteryInfo{Known: true, Capacity: 100, Charging: false, ExternalPower: true, USBOnline: true})
+	select {
+	case <-d.reqCh:
+	default:
+		t.Fatalf("expected redraw when charging changed to full")
 	}
 }
