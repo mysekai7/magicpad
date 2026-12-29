@@ -225,3 +225,67 @@ func TestWSClientReadLoopDeliversTelemetryInOrder(t *testing.T) {
 		t.Fatalf("unexpected second telemetry: %+v", received[1])
 	}
 }
+
+func TestWSClientUSBGateSkipsOfflineUSBOnly(t *testing.T) {
+	c := NewWSClient("192.168.15.201", 8765, "tok")
+	c.SetUSBOnlineFunc(func() bool { return false })
+	err := c.Connect()
+	if err == nil || err.Error() != "usb offline" {
+		t.Fatalf("expected usb offline error without dialing, got %v", err)
+	}
+}
+
+func TestWSClientTriggerReconnectKeepsPrimaryAndDropsFallback(t *testing.T) {
+	c1, s1 := net.Pipe()
+	defer c1.Close()
+	defer s1.Close()
+	c := NewWSClient("192.168.15.201,10.0.0.2", 8765, "tok")
+	c.conn = c1
+	c.activeIdx = 0
+	c.TriggerReconnect()
+	if c.conn == nil {
+		t.Fatalf("TriggerReconnect should keep active primary USB connection")
+	}
+
+	c2, s2 := net.Pipe()
+	defer c2.Close()
+	defer s2.Close()
+	c.conn = c2
+	c.activeIdx = 1
+	c.TriggerReconnect()
+	if c.conn != nil {
+		t.Fatalf("TriggerReconnect should drop fallback Wi-Fi connection")
+	}
+}
+
+func TestWSClientSetSuspendedRejectsInFlightConnect(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		br := bufio.NewReader(conn)
+		req, err := http.ReadRequest(br)
+		if err != nil {
+			return
+		}
+		key := req.Header.Get("Sec-WebSocket-Key")
+		sum := sha1.Sum([]byte(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+		accept := base64.StdEncoding.EncodeToString(sum[:])
+		_, _ = io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: "+accept+"\r\n\r\n")
+		time.Sleep(50 * time.Millisecond)
+	}()
+
+	addr := ln.Addr().(*net.TCPAddr)
+	c := NewWSClient("127.0.0.1", addr.Port, "tok")
+	c.SetSuspended(true)
+	if err := c.connectTarget(0, c.targets[0]); err == nil || !strings.Contains(err.Error(), "suspended") {
+		t.Fatalf("expected suspended error, got %v", err)
+	}
+}

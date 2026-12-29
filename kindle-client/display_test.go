@@ -54,6 +54,45 @@ func TestRenderUIImageAtDrawsClockInCenter(t *testing.T) {
 	}
 }
 
+func TestRenderUIImageBatteryBadge(t *testing.T) {
+	now := time.Date(2026, 12, 28, 14, 30, 0, 0, time.FixedZone("CST", 8*3600))
+	plain := filepath.Join(t.TempDir(), "plain.png")
+	charging := filepath.Join(t.TempDir(), "charging.png")
+	low := filepath.Join(t.TempDir(), "low.png")
+	if err := renderUIImageWithLinkBattery(plain, 0, true, "USB", LightLow.Label(), nil, BatteryInfo{Capacity: -1}, PowerActive, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := renderUIImageWithLinkBattery(charging, 0, true, "USB", LightLow.Label(), nil, BatteryInfo{Known: true, Capacity: 72, Charging: true}, PowerActive, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := renderUIImageWithLinkBattery(low, 0, true, "USB", LightLow.Label(), nil, BatteryInfo{Known: true, Capacity: 20}, PowerActive, now); err != nil {
+		t.Fatal(err)
+	}
+	plainBytes, _ := os.ReadFile(plain)
+	chargingBytes, _ := os.ReadFile(charging)
+	lowBytes, _ := os.ReadFile(low)
+	if string(plainBytes) == string(chargingBytes) || string(chargingBytes) == string(lowBytes) {
+		t.Fatal("battery badge did not change rendered image")
+	}
+}
+
+func TestDisplayPowerStateSuppressesTelemetryAndClock(t *testing.T) {
+	d := NewDisplay(false)
+	d.LinkStatus(true, "WIFI")
+	tel := Telemetry{System: SystemMetrics{MemPercent: 90}}
+	d.SetPowerState(PowerWirelessIdle)
+	d.SetTelemetry(tel)
+	if d.telemetry == nil {
+		t.Fatal("telemetry should remain cached while idle")
+	}
+	d.SetPowerState(PowerDisconnectedStandby)
+	d.RefreshClock(time.Date(2026, 12, 28, 14, 31, 0, 0, time.Local))
+	d.SetPowerState(PowerLowBatterySleep)
+	if d.powerState != PowerLowBatterySleep {
+		t.Fatal("expected low battery state")
+	}
+}
+
 func TestRenderUIImageWithTelemetryAllRotationsAndAlerts(t *testing.T) {
 	waitTitle := "REVIEW PR"
 	tel := &Telemetry{
@@ -148,5 +187,78 @@ func TestDisplayNormalizesAndRestoresFBRotation(t *testing.T) {
 	got, _ = os.ReadFile(fbRot)
 	if string(got) != "2\n" {
 		t.Fatalf("expected fb rotate restored to 2, got %q", string(got))
+	}
+}
+
+func TestRenderUIHeaderNoOverlapWithBatteryBadge(t *testing.T) {
+	now := time.Date(2026, 12, 29, 12, 34, 0, 0, time.UTC)
+	bat := BatteryInfo{Known: true, Capacity: 100, Charging: true, USBOnline: true}
+	decodeGray := func(path string) [][]uint8 {
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		img, err := png.Decode(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := img.Bounds()
+		out := make([][]uint8, b.Dy())
+		for y := 0; y < b.Dy(); y++ {
+			out[y] = make([]uint8, b.Dx())
+			for x := 0; x < b.Dx(); x++ {
+				r, _, _, _ := img.At(x, y).RGBA()
+				out[y][x] = uint8(r >> 8)
+			}
+		}
+		return out
+	}
+	for _, rot := range []int{0, 90} {
+		dir := t.TempDir()
+		p1 := filepath.Join(dir, "plain.png")
+		p2 := filepath.Join(dir, "bat.png")
+		if err := renderUIImageWithLinkBattery(p1, rot, true, "WIFI", "LIGHT:AUTO", nil, BatteryInfo{}, PowerActive, now); err != nil {
+			t.Fatal(err)
+		}
+		if err := renderUIImageWithLinkBattery(p2, rot, true, "WIFI", "LIGHT:AUTO", nil, bat, PowerActive, now); err != nil {
+			t.Fatal(err)
+		}
+		g1 := decodeGray(p1)
+		g2 := decodeGray(p2)
+		_, _, w, _ := Transform(0, 0, rot)
+		pillLeft, pillRight := w/2-145, w/2+145
+		for y := 16; y <= 64; y++ {
+			for x := pillLeft; x <= pillRight; x++ {
+				px, py := InverseTransform(x, y, rot)
+				if g1[py][px] != g2[py][px] {
+					t.Fatalf("rotate=%d: battery badge/status overlapped center pill at logical (%d,%d)", rot, x, y)
+				}
+			}
+		}
+	}
+}
+
+func TestDisplaySetBatterySuppressesStandbyPercentageChurn(t *testing.T) {
+	d := NewDisplay(true)
+	d.started = true
+	d.reqCh = make(chan renderRequest, 1)
+	d.powerState = PowerDisconnectedStandby
+	d.battery = BatteryInfo{Known: true, Capacity: 50, Charging: false, USBOnline: false}
+
+	// Routine 1% drop while in disconnected standby must NOT enqueue a redraw.
+	d.SetBattery(BatteryInfo{Known: true, Capacity: 49, Charging: false, USBOnline: false})
+	select {
+	case req := <-d.reqCh:
+		t.Fatalf("unexpected standby redraw on 1%% drop: %+v", req)
+	default:
+	}
+
+	// Plugging in USB charger MUST enqueue a redraw so CHG badge updates.
+	d.SetBattery(BatteryInfo{Known: true, Capacity: 49, Charging: true, USBOnline: true})
+	select {
+	case <-d.reqCh:
+	default:
+		t.Fatalf("expected redraw when charging state changed")
 	}
 }

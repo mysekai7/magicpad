@@ -66,6 +66,7 @@ type FrontlightController struct {
 	savedAuto    string
 	savedLevel   string
 	applyEnabled bool
+	standbyOff   bool
 }
 
 func NewFrontlightController(initial LightMode, statePath string, applyEnabled bool) *FrontlightController {
@@ -110,6 +111,7 @@ func (f *FrontlightController) Start() {
 func (f *FrontlightController) Cycle() LightMode {
 	f.mu.Lock()
 	f.mode = f.mode.Next()
+	f.standbyOff = false
 	mode := f.mode
 	statePath := f.statePath
 	f.mu.Unlock()
@@ -137,8 +139,32 @@ func (f *FrontlightController) Restore() {
 	}
 }
 
+func (f *FrontlightController) SetStandbyOff(off bool) {
+	f.mu.Lock()
+	if f.standbyOff == off {
+		f.mu.Unlock()
+		return
+	}
+	f.standbyOff = off
+	mode := f.mode
+	f.mu.Unlock()
+	if off {
+		if !f.applyEnabled {
+			return
+		}
+		_ = exec.Command("lipc-set-prop", "com.lab126.powerd", "flAuto", "0").Run()
+		_ = exec.Command("lipc-set-prop", "com.lab126.powerd", "flIntensity", "0").Run()
+		return
+	}
+	f.apply(mode)
+}
+
 func (f *FrontlightController) apply(mode LightMode) {
-	if !f.applyEnabled {
+	f.mu.Lock()
+	off := f.standbyOff
+	applyEnabled := f.applyEnabled
+	f.mu.Unlock()
+	if !applyEnabled || off {
 		return
 	}
 	switch mode {

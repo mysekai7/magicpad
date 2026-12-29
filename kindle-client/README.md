@@ -82,6 +82,10 @@ If your Kindle is dedicated to being a trackpad:
 
 ---
 
+## Power saving
+
+The Kindle client continuously reads its local battery/USB sysfs status and applies four power states without changing gesture or telemetry protocols: active, wireless idle, disconnected standby, and low-battery sleep. Wireless idle disables the frontlight and suppresses telemetry redraws while keeping a five-minute clock refresh; disconnected standby renders a static `STANDBY` screen; low-battery sleep stops fbink updates, suspends WebSocket reconnects, and restores the display with a full redraw after charging or recovery. The top-right status includes a local `BAT`/`CHG` percentage badge when sysfs power data is available. USB reconnects interrupt Wi-Fi backoff immediately.
+
 ## CLI Flags
 
 | Flag | Default | Description |

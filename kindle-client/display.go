@@ -52,27 +52,35 @@ var clockSegments = [10]uint8{
 }
 
 type renderRequest struct {
-	full bool
-	now  time.Time
+	full      bool
+	now       time.Time
+	telemetry bool
 }
 
 type Display struct {
-	enabled       bool
-	mu            sync.Mutex
-	path          string
-	fbRotatePath  string
-	savedFBRotate string
-	rotate        int
-	status        bool
-	linkLabel     string
-	lightLabel    string
-	loc           *time.Location
-	reqCh         chan renderRequest
-	stopCh        chan struct{}
-	doneCh        chan struct{}
-	started       bool
-	stopped       bool
-	telemetry     *Telemetry
+	enabled                bool
+	mu                     sync.Mutex
+	path                   string
+	fbRotatePath           string
+	savedFBRotate          string
+	rotate                 int
+	status                 bool
+	linkLabel              string
+	lightLabel             string
+	loc                    *time.Location
+	reqCh                  chan renderRequest
+	stopCh                 chan struct{}
+	doneCh                 chan struct{}
+	started                bool
+	stopped                bool
+	telemetry              *Telemetry
+	powerState             PowerState
+	battery                BatteryInfo
+	lastTelemetryRender    time.Time
+	lastAlertSignature     string
+	lastBatteryRender      time.Time
+	lastRenderedBatteryCap int
+	lastRenderedBatteryOK  bool
 }
 
 func NewDisplay(enabled bool) *Display {
@@ -258,6 +266,10 @@ func RenderUIImageAt(path string, rotate int, connected bool, now time.Time) err
 }
 
 func renderUIImageWithLink(path string, rotate int, connected bool, linkLabel string, lightLabel string, telemetry *Telemetry, now time.Time) error {
+	return renderUIImageWithLinkBattery(path, rotate, connected, linkLabel, lightLabel, telemetry, BatteryInfo{Capacity: -1}, PowerActive, now)
+}
+
+func renderUIImageWithLinkBattery(path string, rotate int, connected bool, linkLabel string, lightLabel string, telemetry *Telemetry, battery BatteryInfo, powerState PowerState, now time.Time) error {
 	img := image.NewGray(image.Rect(0, 0, RawWidth, RawHeight))
 	for i := range img.Pix {
 		img.Pix[i] = 255
@@ -277,7 +289,10 @@ func renderUIImageWithLink(path string, rotate int, connected bool, linkLabel st
 	// Minimal top header
 	status := "RECONNECTING"
 	statusColor := uint8(140)
-	if connected {
+	if powerState == PowerDisconnectedStandby {
+		status = "STANDBY"
+		statusColor = 100
+	} else if connected {
 		if linkLabel != "" {
 			status = linkLabel + " CONNECTED"
 		} else {
@@ -295,7 +310,26 @@ func renderUIImageWithLink(path string, rotate int, connected bool, linkLabel st
 		drawCentered(img, lightLabel, pillX, pillW, pillY+14, 3, rotate, 60)
 	}
 	right := status
-	drawText(img, right, w-36-len([]rune(right))*18, 28, 3, rotate, statusColor)
+	if battery.Known && battery.Capacity >= 0 {
+		prefix := "BAT"
+		if battery.Charging {
+			prefix = "CHG"
+		}
+		badge := fmt.Sprintf("%s %d%%", prefix, battery.Capacity)
+		badgeW := len([]rune(badge)) * 18
+		badgeX := w - 36 - badgeW
+		rightW := len([]rune(right)) * 18
+		rightX := badgeX - 24 - rightW
+		if battery.Capacity <= 20 {
+			fillRoundedRect(img, badgeX-8, 20, badgeW+12, 42, 5, rotate, 35)
+			drawText(img, badge, badgeX, 28, 3, rotate, 245)
+		} else {
+			drawText(img, badge, badgeX, 28, 3, rotate, 80)
+		}
+		drawText(img, right, rightX, 28, 3, rotate, statusColor)
+	} else {
+		drawText(img, right, w-36-len([]rune(right))*18, 28, 3, rotate, statusColor)
+	}
 
 	// Huge centered minimalist desk clock
 	barY := h - 110
@@ -475,17 +509,21 @@ func (s telemetrySegment) invertedColor() uint8 {
 	return 45
 }
 
-func (d *Display) renderSync(full bool, now time.Time) {
+func (d *Display) renderSync(full bool, now time.Time, telemetryRender bool) {
 	if !d.enabled {
 		return
 	}
 	d.mu.Lock()
 	rotate, status, linkLabel, lightLabel, loc, telemetry := d.rotate, d.status, d.linkLabel, d.lightLabel, d.loc, d.telemetry
+	battery, powerState := d.battery, d.powerState
 	d.mu.Unlock()
 	if loc == nil {
 		loc = time.Local
 	}
-	if err := renderUIImageWithLink(uiPNGPath, rotate, status, linkLabel, lightLabel, telemetry, now.In(loc)); err != nil {
+	if powerState == PowerLowBatterySleep {
+		return
+	}
+	if err := renderUIImageWithLinkBattery(uiPNGPath, rotate, status, linkLabel, lightLabel, telemetry, battery, powerState, now.In(loc)); err != nil {
 		return
 	}
 	args := []string{"-q"}
@@ -494,6 +532,17 @@ func (d *Display) renderSync(full bool, now time.Time) {
 	}
 	args = append(args, "-g", "file="+uiPNGPath)
 	d.run(args...)
+	d.mu.Lock()
+	if telemetry != nil && telemetryRender {
+		d.lastTelemetryRender = now
+		d.lastAlertSignature = telemetryAlertSignature(*telemetry)
+	}
+	if battery.Known && battery.Capacity >= 0 {
+		d.lastBatteryRender = now
+		d.lastRenderedBatteryCap = battery.Capacity
+		d.lastRenderedBatteryOK = true
+	}
+	d.mu.Unlock()
 }
 
 func (d *Display) enqueue(req renderRequest) {
@@ -558,7 +607,7 @@ func (d *Display) Start(rotate int) {
 		go d.worker()
 	}
 	d.mu.Unlock()
-	d.renderSync(true, time.Now())
+	d.renderSync(true, time.Now(), false)
 }
 
 func (d *Display) worker() {
@@ -568,7 +617,7 @@ func (d *Display) worker() {
 		case <-d.stopCh:
 			return
 		case req := <-d.reqCh:
-			d.renderSync(req.full, req.now)
+			d.renderSync(req.full, req.now, req.telemetry)
 		}
 	}
 }
@@ -594,6 +643,7 @@ func (d *Display) Status(connected bool) {
 
 func (d *Display) LinkStatus(connected bool, label string) {
 	d.mu.Lock()
+	wasConnected := d.status
 	telemetryCleared := !connected && d.telemetry != nil
 	if !connected {
 		d.telemetry = nil
@@ -604,6 +654,10 @@ func (d *Display) LinkStatus(connected bool, label string) {
 	}
 	d.status = connected
 	d.linkLabel = label
+	if (!wasConnected && connected) || telemetryCleared {
+		d.lastTelemetryRender = time.Time{}
+		d.lastAlertSignature = ""
+	}
 	d.mu.Unlock()
 	d.enqueue(renderRequest{full: false, now: time.Now()})
 }
@@ -615,13 +669,37 @@ func (d *Display) SetTelemetry(t Telemetry) {
 		return
 	}
 	changed := d.telemetry == nil || !telemetryEqual(*d.telemetry, t)
+	alertChanged := d.lastTelemetryRender.IsZero() || telemetryAlertSignature(t) != d.lastAlertSignature
+	lastRender := d.lastTelemetryRender
 	tCopy := t
 	d.telemetry = &tCopy
 	started := d.started
+	state := d.powerState
+	connectedByUSB := d.linkLabel == "USB"
+	charging := d.battery.Charging || d.battery.USBOnline
 	d.mu.Unlock()
-	if changed && started {
-		d.enqueue(renderRequest{full: false, now: time.Now()})
+	if state != PowerActive {
+		return
 	}
+	minInterval := time.Minute
+	if connectedByUSB || charging {
+		minInterval = 30 * time.Second
+	}
+	if changed && started && (alertChanged || lastRender.IsZero() || time.Since(lastRender) >= minInterval) {
+		d.enqueue(renderRequest{full: false, now: time.Now(), telemetry: true})
+	}
+}
+
+func telemetryAlertSignature(t Telemetry) string {
+	var waiting, failed int
+	var quotas []string
+	if t.T3 != nil {
+		waiting, failed = t.T3.WaitingThreads, t.T3.FailedThreads
+		for _, q := range t.T3.Quotas {
+			quotas = append(quotas, fmt.Sprintf("%s:%t", q.Label, q.RemainingPercent <= 15))
+		}
+	}
+	return fmt.Sprintf("%t:%t:%t:%d:%d:%s", t.System.MemPercent >= 85, t.System.SwapUsedGB >= 4, t.System.DiskPercent >= 90 || t.System.DiskFreeGB < 20, waiting, failed, strings.Join(quotas, ","))
 }
 
 func telemetryEqual(a, b Telemetry) bool {
@@ -632,8 +710,55 @@ func telemetryEqual(a, b Telemetry) bool {
 
 func (d *Display) RefreshClock(now time.Time) {
 	local := now.In(d.Location())
-	// Gentle flashless refresh each minute; full flash once an hour to clear ghosting.
-	d.enqueue(renderRequest{full: local.Minute() == 0, now: now})
+	d.mu.Lock()
+	state := d.powerState
+	d.mu.Unlock()
+	if state == PowerDisconnectedStandby || state == PowerLowBatterySleep {
+		return
+	}
+	if state == PowerWirelessIdle && local.Minute()%5 != 0 {
+		return
+	}
+	// Gentle flashless refresh; wireless idle only reaches this path every five minutes.
+	d.enqueue(renderRequest{full: state == PowerActive && local.Minute() == 0, now: now})
+}
+
+func (d *Display) SetPowerState(state PowerState) {
+	d.mu.Lock()
+	previous := d.powerState
+	d.powerState = state
+	started := d.started
+	d.mu.Unlock()
+	if !started || previous == state || state == PowerLowBatterySleep {
+		return
+	}
+	if state == PowerDisconnectedStandby || previous == PowerDisconnectedStandby || previous == PowerLowBatterySleep {
+		d.enqueue(renderRequest{full: previous == PowerDisconnectedStandby || previous == PowerLowBatterySleep, now: time.Now()})
+	}
+}
+
+func (d *Display) SetBattery(bat BatteryInfo) {
+	d.mu.Lock()
+	previous := d.battery
+	d.battery = bat
+	firstKnown := !previous.Known && bat.Known
+	capacityChanged := previous.Known && bat.Known && previous.Capacity != bat.Capacity
+	chargingChanged := previous.Known && bat.Known && (previous.Charging != bat.Charging || previous.USBOnline != bat.USBOnline)
+	lowAlertChanged := previous.Known && bat.Known && (previous.Capacity <= 20) != (bat.Capacity <= 20)
+	due := d.lastBatteryRender.IsZero() || time.Since(d.lastBatteryRender) >= time.Minute
+	started := d.started
+	state := d.powerState
+	d.mu.Unlock()
+	if !started || state == PowerLowBatterySleep {
+		return
+	}
+	shouldRender := chargingChanged || lowAlertChanged
+	if state == PowerActive {
+		shouldRender = shouldRender || firstKnown || (capacityChanged && due)
+	}
+	if shouldRender {
+		d.enqueue(renderRequest{full: false, now: time.Now()})
+	}
 }
 
 func (d *Display) Stop() {

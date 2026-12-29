@@ -6,6 +6,31 @@ import (
 	"time"
 )
 
+func TestGestureNeedsTimerOnlyForActiveTimerWork(t *testing.T) {
+	g := NewGestureEngine(nil)
+	if g.NeedsTimer() {
+		t.Fatal("idle engine needs timer")
+	}
+	g.armedDragLock = true
+	if !g.NeedsTimer() {
+		t.Fatal("armed drag lock needs timer")
+	}
+	g.armedDragLock = false
+	g.dragLocked = true
+	if !g.NeedsTimer() {
+		t.Fatal("drag lock needs timer")
+	}
+	g.dragLocked = false
+	g.physPrimary, g.physSecondary = true, true
+	if !g.NeedsTimer() {
+		t.Fatal("exit chord needs timer")
+	}
+	g.exitFired = true
+	if g.NeedsTimer() {
+		t.Fatal("fired exit chord should not need timer")
+	}
+}
+
 func TestRotatedMoveUsesOrientedCoordinates(t *testing.T) {
 	for _, tc := range []struct {
 		rotate int

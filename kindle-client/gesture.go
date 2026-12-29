@@ -929,6 +929,10 @@ func (g *GestureEngine) checkExitChord(now time.Time) {
 		g.exit()
 	}
 }
+func (g *GestureEngine) NeedsTimer() bool {
+	return g.armedDragLock || g.dragLocked || (g.physPrimary && g.physSecondary && !g.exitFired)
+}
+
 func (g *GestureEngine) CheckTimers() {
 	now := g.now.Now()
 	g.checkExitChord(now)

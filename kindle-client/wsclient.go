@@ -113,14 +113,89 @@ type WSClient struct {
 	linkStatus func(bool, string)
 	telemetry  func(Telemetry)
 	senderMu   sync.Mutex
+	wakeCh     chan struct{}
+	usbOnline  func() bool
+	suspended  bool
 }
 
 func NewWSClient(host string, port int, token string) *WSClient {
-	return &WSClient{targets: ParseTargets(host, port), token: token}
+	return &WSClient{targets: ParseTargets(host, port), token: token, wakeCh: make(chan struct{}, 1)}
 }
 func (c *WSClient) SetStatusCallback(f func(bool))         { c.status = f }
 func (c *WSClient) SetLinkCallback(f func(bool, string))   { c.linkStatus = f }
 func (c *WSClient) SetTelemetryCallback(f func(Telemetry)) { c.telemetry = f }
+func (c *WSClient) SetUSBOnlineFunc(f func() bool) {
+	c.mu.Lock()
+	c.usbOnline = f
+	if c.wakeCh == nil {
+		c.wakeCh = make(chan struct{}, 1)
+	}
+	c.mu.Unlock()
+}
+func (c *WSClient) TriggerReconnect() {
+	c.mu.Lock()
+	if c.suspended {
+		c.mu.Unlock()
+		return
+	}
+	var dropConn net.Conn
+	if c.conn != nil {
+		if c.activeIdx == 0 {
+			// Already connected on the primary (USB) target; keep the live link.
+			c.mu.Unlock()
+			return
+		}
+		dropConn = c.conn
+		c.conn = nil
+		c.reader = nil
+		c.closed = true
+	}
+	if c.wakeCh == nil {
+		c.wakeCh = make(chan struct{}, 1)
+	}
+	wake := c.wakeCh
+	c.mu.Unlock()
+	if dropConn != nil {
+		_ = dropConn.Close()
+	}
+	select {
+	case wake <- struct{}{}:
+	default:
+	}
+}
+func (c *WSClient) SetSuspended(suspended bool) {
+	c.mu.Lock()
+	changed := c.suspended != suspended
+	c.suspended = suspended
+	var dropConn net.Conn
+	if suspended && c.conn != nil {
+		dropConn = c.conn
+		c.conn = nil
+		c.reader = nil
+		c.closed = true
+	}
+	if c.wakeCh == nil {
+		c.wakeCh = make(chan struct{}, 1)
+	}
+	wake := c.wakeCh
+	c.mu.Unlock()
+	if dropConn != nil {
+		_ = dropConn.Close()
+	}
+	if changed {
+		select {
+		case wake <- struct{}{}:
+		default:
+		}
+	}
+}
+func (c *WSClient) isSuspended() bool { c.mu.Lock(); defer c.mu.Unlock(); return c.suspended }
+func (c *WSClient) usbIsOnline() bool {
+	c.mu.Lock()
+	f := c.usbOnline
+	c.mu.Unlock()
+	return f == nil || f()
+}
 func (c *WSClient) ActiveTarget() Target {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -131,12 +206,20 @@ func (c *WSClient) ActiveTarget() Target {
 }
 func (c *WSClient) Connect() error {
 	var lastErr error
+	skipped := 0
 	for idx, target := range c.targets {
+		if target.Label == "USB" && !c.usbIsOnline() {
+			skipped++
+			continue
+		}
 		if err := c.connectTarget(idx, target); err == nil {
 			return nil
 		} else {
 			lastErr = err
 		}
+	}
+	if skipped == len(c.targets) && len(c.targets) > 0 {
+		return errors.New("usb offline")
 	}
 	if lastErr == nil {
 		return errors.New("no websocket targets configured")
@@ -179,6 +262,11 @@ func (c *WSClient) connectTarget(idx int, target Target) error {
 		return errors.New("invalid websocket accept")
 	}
 	c.mu.Lock()
+	if c.suspended {
+		c.mu.Unlock()
+		_ = conn.Close()
+		return errors.New("client suspended")
+	}
 	c.conn = conn
 	c.reader = br
 	c.activeIdx = idx
@@ -451,7 +539,7 @@ func (c *WSClient) writePong(p []byte) error {
 	return writeWSFrame(c.conn, 10, p)
 }
 func (c *WSClient) Heartbeat(stop <-chan struct{}) {
-	t := time.NewTicker(3 * time.Second)
+	t := time.NewTicker(4 * time.Second)
 	defer t.Stop()
 	for {
 		select {
@@ -470,13 +558,16 @@ func (c *WSClient) probePrimary(stop <-chan struct{}) {
 		return
 	}
 	primary := c.targets[0]
-	t := time.NewTicker(8 * time.Second)
+	t := time.NewTicker(10 * time.Second)
 	defer t.Stop()
 	for {
 		select {
 		case <-stop:
 			return
 		case <-t.C:
+			if !c.usbIsOnline() {
+				continue
+			}
 			conn, err := net.DialTimeout("tcp", primary.Addr(), 500*time.Millisecond)
 			if err == nil {
 				_ = conn.Close()
@@ -488,18 +579,45 @@ func (c *WSClient) probePrimary(stop <-chan struct{}) {
 	}
 }
 func (c *WSClient) Run(stop <-chan struct{}) error {
+	c.mu.Lock()
+	if c.wakeCh == nil {
+		c.wakeCh = make(chan struct{}, 1)
+	}
+	wakeCh := c.wakeCh
+	c.mu.Unlock()
 	backoff := 500 * time.Millisecond
 	for {
-		if err := c.Connect(); err != nil {
+		if c.isSuspended() {
 			select {
 			case <-stop:
+				return nil
+			case <-wakeCh:
+				continue
+			}
+		}
+		if err := c.Connect(); err != nil {
+			timer := time.NewTimer(backoff)
+			select {
+			case <-stop:
+				timer.Stop()
 				return err
-			case <-time.After(backoff):
-				if backoff < 3*time.Second {
+			case <-wakeCh:
+				timer.Stop()
+				backoff = 500 * time.Millisecond
+				continue
+			case <-timer.C:
+				if backoff < 60*time.Second {
 					backoff *= 2
+					if backoff > 60*time.Second {
+						backoff = 60 * time.Second
+					}
 				}
 				continue
 			}
+		}
+		if c.isSuspended() {
+			c.Close()
+			continue
 		}
 		backoff = 500 * time.Millisecond
 		active := c.ActiveTarget()
@@ -533,12 +651,28 @@ func (c *WSClient) Run(stop <-chan struct{}) error {
 			// Fast switch-over when reclaiming USB primary.
 			pause = 150 * time.Millisecond
 		}
+		if c.isSuspended() {
+			select {
+			case <-stop:
+				return err
+			case <-wakeCh:
+				continue
+			}
+		}
+		timer := time.NewTimer(pause)
 		select {
 		case <-stop:
+			timer.Stop()
 			return err
-		case <-time.After(pause):
-			if backoff < 3*time.Second {
+		case <-wakeCh:
+			timer.Stop()
+			backoff = 500 * time.Millisecond
+		case <-timer.C:
+			if backoff < 60*time.Second {
 				backoff *= 2
+				if backoff > 60*time.Second {
+					backoff = 60 * time.Second
+				}
 			}
 		}
 	}

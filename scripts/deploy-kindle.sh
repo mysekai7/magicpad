@@ -67,6 +67,7 @@ if [ "$AUTOSTART" -eq 1 ]; then
   # shellcheck disable=SC2086
   ssh $SSH_ARGS "root@$KINDLE_IP" '
     touch /mnt/us/usbnet/auto /mnt/us/extensions/magicpad/auto
+    rm -f /mnt/us/usbnet/DISABLED_auto
     if [ -f /mnt/us/usbnet/bin/usbnetwork ]; then
       if [ ! -f /mnt/us/usbnet/bin/usbnetwork.orig ]; then
         cp /mnt/us/usbnet/bin/usbnetwork /mnt/us/usbnet/bin/usbnetwork.orig

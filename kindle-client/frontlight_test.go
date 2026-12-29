@@ -29,3 +29,22 @@ func TestFrontlightCycleAndPersistence(t *testing.T) {
 		t.Fatalf("label=%q", fl2.Mode().Label())
 	}
 }
+
+func TestFrontlightStandbyOverridePreservesModeAndCycleClearsIt(t *testing.T) {
+	fl := NewFrontlightController(LightAuto, "", false)
+	fl.SetStandbyOff(true)
+	if fl.Mode() != LightAuto || !fl.standbyOff {
+		t.Fatalf("standby changed persisted mode: mode=%v off=%v", fl.Mode(), fl.standbyOff)
+	}
+	fl.SetStandbyOff(false)
+	if fl.Mode() != LightAuto || fl.standbyOff {
+		t.Fatalf("resume changed persisted mode: mode=%v off=%v", fl.Mode(), fl.standbyOff)
+	}
+	fl.SetStandbyOff(true)
+	if got := fl.Cycle(); got != LightOff {
+		t.Fatalf("cycle=%v, want off", got)
+	}
+	if fl.standbyOff {
+		t.Fatal("Cycle did not clear standby override")
+	}
+}

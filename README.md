@@ -9,6 +9,7 @@ Turn a jailbroken **Kindle Oasis 2 (9th Gen)** into a low-latency macOS Magic Tr
 - Native macOS server using `Network`, `ApplicationServices`, `CoreGraphics`, and `AppKit`.
 - Kindle ARMv7 client using evdev multitouch, RFC 6455 WebSocket, and fbink rendering.
 - USBNetwork-first connectivity with optional Wi-Fi failover configured by the Kindle deployment script.
+- Kindle power management uses four states: active, wireless idle, disconnected standby, and low-battery sleep. Wireless idle reduces frontlight and telemetry wakeups; low-battery sleep lets Kindle screensaver safely take over and resumes with a clean redraw when power returns.
 - Pointer acceleration, multi-display clamping, continuous inertial scrolling, keyboard shortcuts, physical-button drag, and telemetry.
 - Smart **2-finger slide**: moves windows when over a titlebar/header, resizes/drags when over a window edge/corner or macOS resize/splitter/grab cursor (`↔`, `↕`, `⤢`, `✋`), and performs normal inertial scrolling elsewhere.
 - 3-finger tap remains middle click. Multi-finger grab/spread remain Apps/Show Desktop gestures.

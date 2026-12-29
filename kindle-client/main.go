@@ -41,14 +41,19 @@ func main() {
 			*token = strings.TrimSpace(string(b))
 		}
 	}
-	_ = exec.Command("lipc-set-prop", "com.lab126.powerd", "preventScreenSaver", "1").Run()
-	defer exec.Command("lipc-set-prop", "com.lab126.powerd", "preventScreenSaver", "0").Run()
 	if !*noDisplay {
+		// Repair the Kindle UI first if a previous process died while awesome or
+		// pillow was paused, then establish the active baseline below.
+		_ = exec.Command("killall", "-CONT", "awesome").Run()
+		_ = exec.Command("lipc-set-prop", "com.lab126.pillow", "disableEnablePillow", "enable").Run()
+		_ = exec.Command("lipc-set-prop", "com.lab126.powerd", "preventScreenSaver", "0").Run()
+		_ = exec.Command("lipc-set-prop", "com.lab126.powerd", "preventScreenSaver", "1").Run()
 		_ = exec.Command("lipc-set-prop", "com.lab126.pillow", "disableEnablePillow", "disable").Run()
 		_ = exec.Command("killall", "-STOP", "awesome").Run()
 		defer func() {
 			_ = exec.Command("killall", "-CONT", "awesome").Run()
 			_ = exec.Command("lipc-set-prop", "com.lab126.pillow", "disableEnablePillow", "enable").Run()
+			_ = exec.Command("lipc-set-prop", "com.lab126.powerd", "preventScreenSaver", "0").Run()
 		}()
 	}
 
@@ -56,18 +61,72 @@ func main() {
 	frontlight.Start()
 	defer frontlight.Restore()
 
+	// Serialize Kindle powerd/lipc shell calls off the touch event loop so waking
+	// from idle never stalls gesture delivery, while draining cleanly before exit.
+	type sysPowerAction struct {
+		next     PowerState
+		previous PowerState
+	}
+	sysPowerCh := make(chan sysPowerAction, 8)
+	sysPowerDone := make(chan struct{})
+	go func() {
+		defer close(sysPowerDone)
+		for act := range sysPowerCh {
+			switch act.next {
+			case PowerActive:
+				if !*noDisplay && act.previous == PowerLowBatterySleep {
+					_ = exec.Command("lipc-set-prop", "com.lab126.powerd", "preventScreenSaver", "1").Run()
+					_ = exec.Command("lipc-set-prop", "com.lab126.pillow", "disableEnablePillow", "disable").Run()
+					_ = exec.Command("killall", "-STOP", "awesome").Run()
+				}
+				frontlight.SetStandbyOff(false)
+			case PowerWirelessIdle, PowerDisconnectedStandby:
+				frontlight.SetStandbyOff(true)
+			case PowerLowBatterySleep:
+				frontlight.SetStandbyOff(true)
+				if !*noDisplay {
+					_ = exec.Command("killall", "-CONT", "awesome").Run()
+					_ = exec.Command("lipc-set-prop", "com.lab126.pillow", "disableEnablePillow", "enable").Run()
+					_ = exec.Command("lipc-set-prop", "com.lab126.powerd", "preventScreenSaver", "0").Run()
+				}
+			}
+		}
+	}()
+	defer func() {
+		close(sysPowerCh)
+		<-sysPowerDone
+	}()
+
 	ws := NewWSClient(*host, *port, *token)
+	powerReader := NewSysfsPowerReader("")
+	ws.SetUSBOnlineFunc(func() bool {
+		info := powerReader.Read()
+		return !info.Known || info.USBOnline
+	})
+	bat := powerReader.Read()
 	display := NewDisplay(!*noDisplay)
 	display.SetTZOffsetHours(*tzOffset)
 	display.SetThreeMode(*three)
 	display.SetLightMode(frontlight.Mode())
+	display.SetBattery(bat)
 	display.Start(*rotate)
 	defer display.Stop()
 	var stats *StatsTracker
 	if *debugStats {
 		stats = NewStatsTracker(os.Stderr)
 	}
-	ws.SetLinkCallback(display.LinkStatus)
+	type linkEvent struct {
+		connected bool
+		label     string
+	}
+	linkCh := make(chan linkEvent, 8)
+	ws.SetLinkCallback(func(connected bool, label string) {
+		display.LinkStatus(connected, label)
+		select {
+		case linkCh <- linkEvent{connected: connected, label: label}:
+		default:
+		}
+	})
 	ws.SetTelemetryCallback(display.SetTelemetry)
 	eng := NewGestureEngine(messageSender{ws})
 	eng.SetRotation(*rotate)
@@ -145,8 +204,25 @@ func main() {
 
 	go readInputEvents(touch, touchCh)
 	go readInputEvents(keys, keysCh)
-	ticker := time.NewTicker(10 * time.Millisecond)
-	defer ticker.Stop()
+	var gestureTimer *time.Timer
+	var gestureTimerCh <-chan time.Time
+	syncGestureTimer := func() {
+		need := eng.NeedsTimer()
+		if need && gestureTimer == nil {
+			gestureTimer = time.NewTimer(10 * time.Millisecond)
+			gestureTimerCh = gestureTimer.C
+		} else if !need && gestureTimer != nil {
+			if !gestureTimer.Stop() {
+				select {
+				case <-gestureTimer.C:
+				default:
+				}
+			}
+			gestureTimer = nil
+			gestureTimerCh = nil
+		}
+	}
+	syncGestureTimer()
 	nextMinuteDelay := func(now time.Time) time.Duration {
 		next := now.Truncate(time.Minute).Add(time.Minute)
 		d := time.Until(next)
@@ -163,17 +239,89 @@ func main() {
 		defer statsTicker.Stop()
 		defer stats.PrintSummary()
 	}
+	powerTicker := time.NewTicker(5 * time.Second)
+	defer powerTicker.Stop()
+	var lastInputAt = time.Now()
+	connected := false
+	linkLabel := ""
+	disconnectedSince := time.Now()
+	prevUSBOnline := bat.USBOnline
+	currentPowerState := PowerActive
+	policy := &PowerPolicy{state: currentPowerState}
+	applyPowerState := func(next PowerState) {
+		if next == currentPowerState {
+			return
+		}
+		previous := currentPowerState
+		currentPowerState = next
+		switch next {
+		case PowerActive:
+			ws.SetSuspended(false)
+			display.SetPowerState(PowerActive)
+		case PowerWirelessIdle, PowerDisconnectedStandby:
+			display.SetPowerState(next)
+		case PowerLowBatterySleep:
+			display.SetPowerState(PowerLowBatterySleep)
+			ws.SetSuspended(true)
+		}
+		select {
+		case sysPowerCh <- sysPowerAction{next: next, previous: previous}:
+		default:
+			// Replace stale queued transition with the latest state.
+			select {
+			case <-sysPowerCh:
+			default:
+			}
+			sysPowerCh <- sysPowerAction{next: next, previous: previous}
+		}
+	}
+	evaluatePower := func(now time.Time) {
+		next := policy.Evaluate(now, bat, connected, linkLabel, lastInputAt, disconnectedSince)
+		applyPowerState(next)
+	}
+	evaluatePower(time.Now())
 	for {
 		select {
 		case e := <-touchCh:
+			lastInputAt = time.Now()
 			eng.ProcessEvent(e)
+			evaluatePower(lastInputAt)
+			syncGestureTimer()
 		case e := <-keysCh:
+			lastInputAt = time.Now()
 			eng.ProcessKeyEvent(e)
-		case <-ticker.C:
+			evaluatePower(lastInputAt)
+			syncGestureTimer()
+		case <-gestureTimerCh:
 			eng.CheckTimers()
+			if gestureTimer != nil && eng.NeedsTimer() {
+				gestureTimer.Reset(10 * time.Millisecond)
+			} else {
+				gestureTimer = nil
+				gestureTimerCh = nil
+			}
+			syncGestureTimer()
 		case now := <-clockTimer.C:
 			display.RefreshClock(now)
 			clockTimer.Reset(nextMinuteDelay(now))
+		case event := <-linkCh:
+			connected = event.connected
+			linkLabel = event.label
+			if connected {
+				disconnectedSince = time.Time{}
+			} else if disconnectedSince.IsZero() {
+				disconnectedSince = time.Now()
+			}
+			evaluatePower(time.Now())
+		case <-powerTicker.C:
+			bat = powerReader.Read()
+			display.SetBattery(bat)
+			usbJustOnline := bat.USBOnline && !prevUSBOnline
+			prevUSBOnline = bat.USBOnline
+			evaluatePower(time.Now())
+			if usbJustOnline {
+				ws.TriggerReconnect()
+			}
 		case <-func() <-chan time.Time {
 			if statsTicker == nil {
 				return nil
