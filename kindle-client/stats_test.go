@@ -60,3 +60,21 @@ func TestStatsTrackerIgnoresIdleGapsAndFlushesOnlyChanges(t *testing.T) {
 		t.Fatalf("counter flush=%q changed=%v", third, changed)
 	}
 }
+
+func TestStatsTrackerStrokeBoundaryExcludesInterStrokeGap(t *testing.T) {
+	s := NewStatsTracker(nil)
+	t0 := time.Unix(0, 0)
+	s.RecordFrame(t0)
+	s.RecordFrame(t0.Add(20 * time.Millisecond))
+	s.RecordFrame(t0.Add(50 * time.Millisecond))
+	s.RecordStrokeEnd()
+	s.RecordFrame(t0.Add(250 * time.Millisecond))
+	s.RecordFrame(t0.Add(270 * time.Millisecond))
+
+	summary := s.Summary()
+	for _, want := range []string{"frames=5", "hz=42.9", "dt_avg_ms=23.3", "dt_max_ms=30.0"} {
+		if !strings.Contains(summary, want) {
+			t.Fatalf("summary=%q missing %q", summary, want)
+		}
+	}
+}

@@ -47,7 +47,8 @@ func (s *StatsTracker) RecordFrame(now time.Time) {
 	defer s.mu.Unlock()
 	if s.firstFrame.IsZero() {
 		s.firstFrame = now
-	} else {
+	}
+	if !s.lastFrame.IsZero() {
 		dt := now.Sub(s.lastFrame)
 		if dt > 0 && dt <= 250*time.Millisecond {
 			s.totalFrameDT += dt
@@ -59,6 +60,15 @@ func (s *StatsTracker) RecordFrame(now time.Time) {
 	}
 	s.lastFrame = now
 	s.frames++
+}
+
+func (s *StatsTracker) RecordStrokeEnd() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.lastFrame = time.Time{}
+	s.mu.Unlock()
 }
 
 func (s *StatsTracker) RecordEvent(m Message) {

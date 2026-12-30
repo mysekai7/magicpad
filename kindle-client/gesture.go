@@ -232,6 +232,7 @@ func (g *GestureEngine) ProcessEvent(e InputEvent) {
 		case SYN_DROPPED:
 			if g.stats != nil {
 				g.stats.RecordCounter("syn_drop")
+				g.stats.RecordStrokeEnd()
 			}
 			g.slots = map[int]TouchPoint{}
 			g.slotRawX = map[int]int{}
@@ -671,15 +672,17 @@ func (g *GestureEngine) update(now time.Time, current map[int]TouchPoint) {
 			if g.scrollLock == "" && math.Abs(g.scrollSumX)+math.Abs(g.scrollSumY) >= 18 {
 				if math.Abs(g.scrollSumY) > 2.2*math.Abs(g.scrollSumX) {
 					g.scrollLock = "vertical"
+					g.scrollSumX = 0
 				} else if math.Abs(g.scrollSumX) > 2.2*math.Abs(g.scrollSumY) {
 					g.scrollLock = "horizontal"
+					g.scrollSumY = 0
 				} else {
 					g.scrollLock = "free"
 				}
 			}
 			if g.scrollLock == "vertical" {
 				dx = 0
-				if math.Abs(g.scrollSumX) > 20 {
+				if math.Abs(g.scrollSumX) > 36 {
 					g.scrollLock = "free"
 					if g.stats != nil {
 						g.stats.RecordCounter("scroll_h_unlock")
@@ -688,7 +691,7 @@ func (g *GestureEngine) update(now time.Time, current map[int]TouchPoint) {
 				}
 			} else if g.scrollLock == "horizontal" {
 				dy = 0
-				if math.Abs(g.scrollSumY) > 20 {
+				if math.Abs(g.scrollSumY) > 36 {
 					g.scrollLock = "free"
 					dy = cy - pcy
 				}
@@ -773,7 +776,7 @@ func (g *GestureEngine) finish(now time.Time) {
 		g.cooldown = true
 	}
 	elapsed := now.Sub(g.started)
-	isCleanTap := g.mode == "" && elapsed < 280*time.Millisecond && g.moved < 26
+	isCleanTap := g.mode == "" && elapsed < 340*time.Millisecond && g.moved < 26
 
 	if g.dragLocked {
 		if g.mode == "dragLockMove" {
@@ -817,7 +820,7 @@ func (g *GestureEngine) finish(now time.Time) {
 			g.lastTapX, g.lastTapY = p.X, p.Y
 		}
 	}
-	if g.mode == "" && g.startCount == 2 && now.Sub(g.started) < 260*time.Millisecond && g.moved < 28 {
+	if g.mode == "" && g.startCount == 2 && now.Sub(g.started) < 320*time.Millisecond && g.moved < 28 {
 		g.send(Message{Type: "click", Button: "right", Count: 1})
 	} else if g.mode == "" && g.startCount == 2 && g.stats != nil {
 		g.stats.RecordUntappedLift()
@@ -833,6 +836,9 @@ func (g *GestureEngine) finish(now time.Time) {
 	g.resetAfterAllUp()
 }
 func (g *GestureEngine) resetAfterAllUp() {
+	if g.stats != nil {
+		g.stats.RecordStrokeEnd()
+	}
 	g.active = false
 	g.cooldown = false
 	g.mode = ""

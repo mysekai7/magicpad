@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-func TestTwoFingerScrollLateralUnlocksAtTwentyPixels(t *testing.T) {
+func TestTwoFingerScrollLateralUnlocksAfterThirtySixPixels(t *testing.T) {
 	g, r, c := newTestEngine()
 	frame(g, 0, 1, 400, 400)
 	frame(g, 1, 2, 500, 400)
@@ -18,13 +18,57 @@ func TestTwoFingerScrollLateralUnlocksAtTwentyPixels(t *testing.T) {
 		t.Fatalf("lock=%q, messages=%+v", g.scrollLock, r.m)
 	}
 	c.Advance(20 * time.Millisecond)
-	frame(g, 0, 1, 423, 420)
-	frame(g, 1, 2, 523, 420)
+	frame(g, 0, 1, 438, 420)
+	frame(g, 1, 2, 538, 420)
+	syncFrame(g)
+	if g.scrollLock != "vertical" {
+		t.Fatalf("lock=%q after 36px post-lock lateral drift", g.scrollLock)
+	}
+	if got := r.m[len(r.m)-1]; got.Type != "scrollMove" || got.DX != 0 {
+		t.Fatalf("locked scroll=%+v", got)
+	}
+	c.Advance(20 * time.Millisecond)
+	frame(g, 0, 1, 439, 420)
+	frame(g, 1, 2, 539, 420)
 	syncFrame(g)
 	if g.scrollLock != "free" {
-		t.Fatalf("lock=%q after 21px lateral unlock", g.scrollLock)
+		t.Fatalf("lock=%q after 37px post-lock lateral drift", g.scrollLock)
 	}
 	if got := r.m[len(r.m)-1]; got.Type != "scrollMove" || got.DX <= 0 {
+		t.Fatalf("unlocked scroll=%+v", got)
+	}
+}
+
+func TestTwoFingerHorizontalScrollVerticalUnlocksAfterThirtySixPixels(t *testing.T) {
+	g, r, c := newTestEngine()
+	frame(g, 0, 1, 400, 400)
+	frame(g, 1, 2, 500, 400)
+	syncFrame(g)
+	c.Advance(20 * time.Millisecond)
+	frame(g, 0, 1, 420, 402)
+	frame(g, 1, 2, 520, 402)
+	syncFrame(g)
+	if g.scrollLock != "horizontal" {
+		t.Fatalf("lock=%q, messages=%+v", g.scrollLock, r.m)
+	}
+	c.Advance(20 * time.Millisecond)
+	frame(g, 0, 1, 420, 438)
+	frame(g, 1, 2, 520, 438)
+	syncFrame(g)
+	if g.scrollLock != "horizontal" {
+		t.Fatalf("lock=%q after 36px post-lock vertical drift", g.scrollLock)
+	}
+	if got := r.m[len(r.m)-1]; got.Type != "scrollMove" || got.DY != 0 {
+		t.Fatalf("locked scroll=%+v", got)
+	}
+	c.Advance(20 * time.Millisecond)
+	frame(g, 0, 1, 420, 439)
+	frame(g, 1, 2, 520, 439)
+	syncFrame(g)
+	if g.scrollLock != "free" {
+		t.Fatalf("lock=%q after 37px post-lock vertical drift", g.scrollLock)
+	}
+	if got := r.m[len(r.m)-1]; got.Type != "scrollMove" || got.DY <= 0 {
 		t.Fatalf("unlocked scroll=%+v", got)
 	}
 }

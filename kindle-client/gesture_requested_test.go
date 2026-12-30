@@ -2,6 +2,7 @@ package main
 
 import (
 	"math"
+	"strings"
 	"testing"
 	"time"
 )
@@ -77,14 +78,97 @@ func TestVerticalScrollAxisLockAndLateralUnlock(t *testing.T) {
 		t.Fatalf("locked scroll=%+v", got)
 	}
 	c.Advance(20 * time.Millisecond)
-	frame(g, 0, 1, 432, 420)
-	frame(g, 1, 2, 532, 420)
+	frame(g, 0, 1, 438, 420)
+	frame(g, 1, 2, 538, 420)
+	syncFrame(g)
+	if g.scrollLock != "vertical" {
+		t.Fatalf("lock=%q after 36px post-lock lateral drift", g.scrollLock)
+	}
+	if got := r.m[len(r.m)-1]; got.Type != "scrollMove" || math.Abs(got.DX) > 0.001 {
+		t.Fatalf("locked scroll=%+v", got)
+	}
+	c.Advance(20 * time.Millisecond)
+	frame(g, 0, 1, 439, 420)
+	frame(g, 1, 2, 539, 420)
 	syncFrame(g)
 	if g.scrollLock != "free" {
-		t.Fatalf("lock=%q after lateral unlock", g.scrollLock)
+		t.Fatalf("lock=%q after 37px post-lock lateral drift", g.scrollLock)
 	}
 	if got := r.m[len(r.m)-1]; got.Type != "scrollMove" || got.DX <= 0 {
 		t.Fatalf("unlocked scroll=%+v", got)
+	}
+}
+
+func TestCleanTapTimeouts(t *testing.T) {
+	tests := []struct {
+		name       string
+		fingers    int
+		elapsed    time.Duration
+		wantButton string
+	}{
+		{name: "one finger within relaxed timeout", fingers: 1, elapsed: 310 * time.Millisecond, wantButton: "left"},
+		{name: "one finger past relaxed timeout", fingers: 1, elapsed: 341 * time.Millisecond},
+		{name: "two fingers within relaxed timeout", fingers: 2, elapsed: 290 * time.Millisecond, wantButton: "right"},
+		{name: "two fingers past relaxed timeout", fingers: 2, elapsed: 321 * time.Millisecond},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g, r, c := newTestEngine()
+			for slot := 0; slot < tt.fingers; slot++ {
+				frame(g, slot, slot+1, 400+slot*100, 400)
+			}
+			syncFrame(g)
+			c.Advance(tt.elapsed)
+			for slot := 0; slot < tt.fingers; slot++ {
+				lift(g, slot)
+			}
+			if tt.wantButton == "" {
+				if len(r.m) != 0 {
+					t.Fatalf("messages=%+v, want no click", r.m)
+				}
+				return
+			}
+			if len(r.m) != 1 || r.m[0].Type != "click" || r.m[0].Button != tt.wantButton {
+				t.Fatalf("messages=%+v, want %s click", r.m, tt.wantButton)
+			}
+		})
+	}
+}
+
+func TestGestureEngineResetsStatsStrokeOnLiftAndSynDropped(t *testing.T) {
+	g, _, c := newTestEngine()
+	stats := NewStatsTracker(nil)
+	g.SetStatsTracker(stats)
+
+	// Stroke 1: two frames 20ms apart, then lift.
+	frame(g, 0, 1, 400, 400)
+	syncFrame(g)
+	c.Advance(20 * time.Millisecond)
+	frame(g, 0, 1, 402, 400)
+	syncFrame(g)
+	lift(g, 0)
+
+	// 200ms inter-stroke pause (<250ms cap) must NOT count as frame jitter.
+	c.Advance(200 * time.Millisecond)
+	frame(g, 0, 2, 410, 400)
+	syncFrame(g)
+	c.Advance(25 * time.Millisecond)
+	frame(g, 0, 2, 412, 400)
+	syncFrame(g)
+
+	// SYN_DROPPED followed by 200ms gap must also reset lastFrame.
+	g.ProcessEvent(InputEvent{Type: EV_SYN, Code: SYN_DROPPED})
+	c.Advance(200 * time.Millisecond)
+	frame(g, 0, 3, 420, 400)
+	syncFrame(g)
+	c.Advance(15 * time.Millisecond)
+	frame(g, 0, 3, 422, 400)
+	syncFrame(g)
+	lift(g, 0)
+
+	summary := stats.Summary()
+	if !strings.Contains(summary, "dt_max_ms=25.0") {
+		t.Fatalf("expected dt_max_ms=25.0 excluding 200ms inter-stroke/SYN_DROPPED gaps, got: %s", summary)
 	}
 }
 
