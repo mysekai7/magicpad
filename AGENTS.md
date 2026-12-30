@@ -99,7 +99,7 @@ netstat -an -p tcp | grep 8765
 ssh -o ConnectTimeout=5 root@<kindle-address> 'ps | grep magicpad-kindle | grep -v grep'
 ```
 
-The Kindle should show its clock, frontlight pill, connection badge, telemetry, and shortcut bar. The client also applies four Kindle-only power states: active, wireless idle (frontlight/telemetry throttling), disconnected standby, and low-battery sleep (screensaver-safe, with full redraw on recovery).
+The Kindle should show its clock, frontlight pill, connection badge, and telemetry. The client also applies four Kindle-only power states: active, wireless idle (frontlight/telemetry throttling), disconnected standby, and low-battery sleep (screensaver-safe, with full redraw on recovery).
 
 ## Smart Two-Finger Gesture
 

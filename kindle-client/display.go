@@ -260,7 +260,7 @@ func RenderUIImage(path string, rotate int, connected bool) error {
 }
 
 // RenderUIImageAt renders a raw 1264x1680 grayscale PNG with a centered
-// minimalist desk clock and pixel-aligned bottom shortcut bar.
+// minimalist desk clock, telemetry rows, and top frontlight pill.
 func RenderUIImageAt(path string, rotate int, connected bool, now time.Time) error {
 	return renderUIImageWithLink(path, rotate, connected, "", LightLow.Label(), nil, now)
 }
@@ -332,8 +332,8 @@ func renderUIImageWithLinkBattery(path string, rotate int, connected bool, linkL
 	}
 
 	// Huge centered minimalist desk clock
-	barY := h - 110
-	padCenterY := (64 + barY) / 2
+	footerY := h - 42
+	padCenterY := (64 + footerY) / 2
 
 	dw, dh, stroke, gap, colonW := 165, 290, 28, 42, 74
 	if w < 1400 {
@@ -383,7 +383,7 @@ func renderUIImageWithLinkBattery(path string, rotate int, connected bool, linkL
 		rows := telemetryRows(*telemetry, w)
 		for i, row := range rows {
 			y := telemetryY + i*rowPitch
-			if y+7*scale+12 >= barY-54 {
+			if y+7*scale+12 >= footerY-14 {
 				break
 			}
 			drawTelemetryRow(img, row, w, y, scale, rotate)
@@ -391,17 +391,7 @@ func renderUIImageWithLinkBattery(path string, rotate int, connected bool, linkL
 	}
 
 	// Quiet bottom gesture legend
-	drawCentered(img, "2F: SCROLL / DRAG WINDOW   GRAB: APPS   KEYS: L(DRAG)/R   HOLD BOTH: EXIT", 0, w, barY-46, 2, rotate, 150)
-
-	// Exact bottom 110px shortcut bar
-	drawLine(img, 0, barY, w-1, barY, rotate, 120)
-	for _, bx := range []int{w / 4, w / 2, 3 * w / 4} {
-		drawLine(img, bx, barY, bx, h-1, rotate, 175)
-	}
-	labels := []string{"MISSION", "< SPACE", "SPACE >", "APPS"}
-	for i, label := range labels {
-		drawCentered(img, label, i*w/4, w/4, barY+44, 3, rotate, 40)
-	}
+	drawCentered(img, "2F: SCROLL / DRAG WINDOW   GRAB: APPS   KEYS: L(DRAG)/R   HOLD BOTH: EXIT", 0, w, footerY, 2, rotate, 150)
 
 	tmpPath := path + ".tmp"
 	f, err := os.Create(tmpPath)

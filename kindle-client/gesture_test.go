@@ -155,25 +155,27 @@ func TestPhysicalButtonsAndExitChord(t *testing.T) {
 }
 func TestShortcutNoCursorMove(t *testing.T) {
 	g, r, c := newTestEngine()
+	g.SetEdgeDeadZone(20)
 	g.SetRotation(0)
-	frame(g, 0, 1, 100, RawHeight-20)
+	// Former bottom shortcut region (outside the 20px edge dead zone) now acts as normal trackpad area.
+	frame(g, 0, 1, 100, RawHeight-60)
 	syncFrame(g)
 	c.Advance(100 * time.Millisecond)
 	lift(g, 0)
-	if len(r.m) != 1 || r.m[0].Type != "gesture" || r.m[0].Name != "missionControl" {
-		t.Fatalf("shortcut=%+v", r.m)
+	if len(r.m) != 1 || r.m[0].Type != "click" || r.m[0].Button != "left" {
+		t.Fatalf("bottom area tap=%+v, want normal left click", r.m)
 	}
-	// Rightmost bottom zone triggers Apps (launchpad), NOT accidental exit
+	// Very bottom bezel (<20px edge dead zone) is ignored like the other edges.
 	r.m = nil
 	c.Advance(200 * time.Millisecond)
-	frame(g, 0, 2, RawWidth-50, RawHeight-20)
+	frame(g, 0, 2, RawWidth-50, RawHeight-10)
 	syncFrame(g)
 	c.Advance(80 * time.Millisecond)
 	lift(g, 0)
-	if len(r.m) != 1 || r.m[0].Type != "gesture" || r.m[0].Name != "launchpad" {
-		t.Fatalf("zone 3 should open apps, got=%+v", r.m)
+	if len(r.m) != 0 {
+		t.Fatalf("bottom edge dead zone should ignore tap, got=%+v", r.m)
 	}
-	// Top-center pill triggers frontlight callback without sending cursor/gesture events
+	// Top-center pill still triggers frontlight callback without sending cursor/gesture events.
 	r.m = nil
 	lightTaps := 0
 	g.SetLightTapCallback(func() { lightTaps++ })

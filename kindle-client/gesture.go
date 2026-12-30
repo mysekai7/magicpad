@@ -370,10 +370,7 @@ func (g *GestureEngine) shortcutFor(m map[int]TouchPoint) (int, bool) {
 		return -1, false
 	}
 	for _, p := range m {
-		x, y, w, h := Transform(p.RawX, p.RawY, g.rotate)
-		if y >= h-110 {
-			return min(3, x/(w/4)), true
-		}
+		x, y, w, _ := Transform(p.RawX, p.RawY, g.rotate)
 		if y < 84 && x >= w/2-160 && x <= w/2+160 {
 			return shortcutLightZone, true
 		}
@@ -441,10 +438,6 @@ func (g *GestureEngine) frame() {
 		if g.shortcut < 0 && g.edgeDeadZone > 0 {
 			for _, p := range current {
 				_, _, w, h := Transform(p.RawX, p.RawY, g.rotate)
-				// The bottom shortcut strip is intentionally not an edge dead zone.
-				if p.Y >= h-110 {
-					continue
-				}
 				if p.X < g.edgeDeadZone || p.X >= w-g.edgeDeadZone || p.Y < g.edgeDeadZone || p.Y >= h-g.edgeDeadZone {
 					g.ignored = true
 				}
@@ -859,18 +852,17 @@ func (g *GestureEngine) scrollWindowDisplacement(now time.Time, x, y float64) (f
 	return x - oldest.x, y - oldest.y
 }
 func (g *GestureEngine) finish(now time.Time) {
+	if g.ignored {
+		g.resetAfterAllUp()
+		return
+	}
 	n := len(g.start)
 	if g.shortcut >= 0 && now.Sub(g.started) < 350*time.Millisecond && g.moved < 35 {
 		if g.stats != nil {
 			g.stats.RecordShortcut()
 		}
-		if g.shortcut == shortcutLightZone {
-			if g.onLightTap != nil {
-				g.onLightTap()
-			}
-		} else {
-			names := []string{"missionControl", "spaceLeft", "spaceRight", "launchpad"}
-			g.send(Message{Type: "gesture", Name: names[g.shortcut]})
+		if g.shortcut == shortcutLightZone && g.onLightTap != nil {
+			g.onLightTap()
 		}
 		g.resetAfterAllUp()
 		return

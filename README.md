@@ -71,7 +71,6 @@ Use `ROTATE`, `WIFI_IP`, `MAC_IP`, `PORT`, and `TOKEN_FILE` environment variable
 | **Multi-finger spread** | Show Desktop |
 | **Left physical button** | Left click / hold-to-drag |
 | **Right physical button** | Right click or configured Mission Control action |
-| **Bottom e-ink buttons** | Mission Control, previous/next Space, Apps |
 | **Frontlight pill** | Cycle frontlight mode |
 | **Hold both physical buttons** | Exit cleanly and restore Kindle UI |
 
