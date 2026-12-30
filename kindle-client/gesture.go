@@ -230,6 +230,9 @@ func (g *GestureEngine) ProcessEvent(e InputEvent) {
 		case SYN_REPORT:
 			g.frame()
 		case SYN_DROPPED:
+			if g.stats != nil {
+				g.stats.RecordCounter("syn_drop")
+			}
 			g.slots = map[int]TouchPoint{}
 			g.slotRawX = map[int]int{}
 			g.slotRawY = map[int]int{}
@@ -417,6 +420,9 @@ func (g *GestureEngine) frame() {
 
 	if g.active && !startedThisFrame && n > prevCount {
 		if g.dragLocked && n >= 2 {
+			if n == 2 && g.stats != nil {
+				g.stats.RecordCounter("rclick_rebase")
+			}
 			g.releaseDragLock()
 			g.mode = ""
 			g.cooldown = false
@@ -433,6 +439,9 @@ func (g *GestureEngine) frame() {
 			g.secondTapOfLock = false
 			g.scrollSamples = nil
 		} else if !g.cooldown && (g.mode == "" || (g.mode == "move" && now.Sub(g.started) <= 80*time.Millisecond)) {
+			if g.mode == "move" && n == 2 && g.stats != nil {
+				g.stats.RecordCounter("rclick_rebase")
+			}
 			g.flushArmedDragLock()
 			g.mode = ""
 			g.startCount = max(g.startCount, n)
@@ -522,6 +531,9 @@ func (g *GestureEngine) update(now time.Time, current map[int]TouchPoint) {
 		ddx, ddy := p.X-sp.X, p.Y-sp.Y
 		// Reject physically impossible single-frame coordinate teleports (>350px ≈ 30mm in one frame).
 		if math.Abs(float64(ddx)) > 350 || math.Abs(float64(ddy)) > 350 {
+			if g.stats != nil {
+				g.stats.RecordCounter("spike_drop")
+			}
 			return
 		}
 		if g.dragLocked {
@@ -567,6 +579,9 @@ func (g *GestureEngine) update(now time.Time, current map[int]TouchPoint) {
 			if g.moved >= 8 {
 				g.armedDragLock = false
 				g.dragLocked = true
+				if g.stats != nil {
+					g.stats.RecordCounter("drag_lock")
+				}
 				g.dragLockActiveAt = now
 				g.mode = "dragLockMove"
 				g.send(Message{Type: "dragStart", Button: "left", ClickState: 1})
@@ -600,6 +615,9 @@ func (g *GestureEngine) update(now time.Time, current map[int]TouchPoint) {
 			return
 		}
 		if g.mode == "" && g.moved >= moveThreshold {
+			if elapsed < 160*time.Millisecond && g.stats != nil {
+				g.stats.RecordCounter("tap_shield_break")
+			}
 			g.mode = "move"
 			if st, ok := g.start[p.Slot]; ok {
 				ddx = p.X - st.X
@@ -663,6 +681,9 @@ func (g *GestureEngine) update(now time.Time, current map[int]TouchPoint) {
 				dx = 0
 				if math.Abs(g.scrollSumX) > 20 {
 					g.scrollLock = "free"
+					if g.stats != nil {
+						g.stats.RecordCounter("scroll_h_unlock")
+					}
 					dx = cx - pcx
 				}
 			} else if g.scrollLock == "horizontal" {
@@ -806,6 +827,9 @@ func (g *GestureEngine) finish(now time.Time) {
 	} else if g.mode == "" && g.startCount == 3 && g.stats != nil {
 		g.stats.RecordUntappedLift()
 	}
+	if g.mode == "" && g.startCount == 1 && !isCleanTap && g.stats != nil {
+		g.stats.RecordUntappedLift()
+	}
 	g.resetAfterAllUp()
 }
 func (g *GestureEngine) resetAfterAllUp() {
@@ -940,6 +964,9 @@ func (g *GestureEngine) CheckTimers() {
 		g.flushArmedDragLock()
 	}
 	if g.dragLocked && !g.active && now.Sub(g.dragLockActiveAt) >= 8*time.Second {
+		if g.stats != nil {
+			g.stats.RecordCounter("drag_lock_timeout")
+		}
 		g.releaseDragLock()
 	}
 }

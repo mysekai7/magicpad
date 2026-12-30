@@ -21,7 +21,7 @@ if [ -f "$PID" ]; then
 fi
 HOSTS=""
 PORT=8765
-DEBUG=""
+DEBUG=${DEBUG:-1}
 DOUBLE_TAP_DRAG=0
 DRAG_LOCK=1
 if [ -f /mnt/us/extensions/magicpad/config ]; then
@@ -29,6 +29,7 @@ if [ -f /mnt/us/extensions/magicpad/config ]; then
     case "$line" in
       ""|\#*) ;;
       DEBUG=1) DEBUG=1;;
+      DEBUG=0) DEBUG=0;;
       DOUBLE_TAP_DRAG=0) DOUBLE_TAP_DRAG=0;;
       DOUBLE_TAP_DRAG=1) DOUBLE_TAP_DRAG=1;;
       DRAG_LOCK=0) DRAG_LOCK=0;;

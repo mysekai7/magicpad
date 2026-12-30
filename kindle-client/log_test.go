@@ -19,6 +19,7 @@ func TestLifecycleLoggerFormatAndRedaction(t *testing.T) {
 	l.USB(true)
 	l.Link(true, "USB")
 	l.Power(PowerActive, PowerWirelessIdle, 85, false, false)
+	l.Stats("frames=1 hz=0.0 dt_avg_ms=0.0 dt_max_ms=0.0 events=move:0,click_l:0")
 	l.Stop("signal")
 	got := out.String()
 	for _, want := range []string{
@@ -26,6 +27,7 @@ func TestLifecycleLoggerFormatAndRedaction(t *testing.T) {
 		"2026-12-29T06:20:00Z event=usb online=1\n",
 		"event=link state=up transport=USB",
 		"event=power from=active to=wireless_idle bat=85 ext=0 usb=0",
+		"2026-12-29T06:20:00Z event=stats frames=1 hz=0.0 dt_avg_ms=0.0 dt_max_ms=0.0 events=move:0,click_l:0\n",
 		"event=stop reason=signal",
 	} {
 		if !strings.Contains(got, want) {

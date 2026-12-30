@@ -3,6 +3,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -45,6 +46,14 @@ func main() {
 	lifecycle.Start(*rotate)
 	stopReason := "return"
 	defer func() { lifecycle.Stop(stopReason) }()
+	var stats *StatsTracker
+	defer func() {
+		if stats != nil {
+			if summary, ok := stats.SummaryIfChanged(); ok {
+				lifecycle.Stats(summary)
+			}
+		}
+	}()
 	if *token == "" {
 		if b, e := os.ReadFile(*tokenFile); e == nil {
 			*token = strings.TrimSpace(string(b))
@@ -120,9 +129,8 @@ func main() {
 	display.SetBattery(bat)
 	display.Start(*rotate)
 	defer display.Stop()
-	var stats *StatsTracker
 	if *debugStats {
-		stats = NewStatsTracker(os.Stderr)
+		stats = NewStatsTracker(io.Discard)
 	}
 	type linkEvent struct {
 		connected bool
@@ -245,9 +253,8 @@ func main() {
 	defer clockTimer.Stop()
 	var statsTicker *time.Ticker
 	if stats != nil {
-		statsTicker = time.NewTicker(10 * time.Second)
+		statsTicker = time.NewTicker(60 * time.Second)
 		defer statsTicker.Stop()
-		defer stats.PrintSummary()
 	}
 	powerTicker := time.NewTicker(5 * time.Second)
 	defer powerTicker.Stop()
@@ -331,8 +338,8 @@ func main() {
 			bat = powerReader.Read()
 			display.SetBattery(bat)
 			if bat.USBKnown {
-		lifecycle.USB(bat.USBOnline)
-	}
+				lifecycle.USB(bat.USBOnline)
+			}
 			usbJustOnline := bat.USBOnline && !prevUSBOnline
 			prevUSBOnline = bat.USBOnline
 			evaluatePower(time.Now())
@@ -345,7 +352,9 @@ func main() {
 			}
 			return statsTicker.C
 		}():
-			stats.PrintSummary()
+			if summary, ok := stats.SummaryIfChanged(); ok {
+				lifecycle.Stats(summary)
+			}
 		case <-sigCh:
 			stopReason = "signal"
 			eng.send(Message{Type: "cancel"})

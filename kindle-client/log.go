@@ -124,6 +124,19 @@ func (l *LifecycleLogger) Power(from, to PowerState, bat int, external, usb bool
 	l.line("power", "from="+from.String(), "to="+to.String(), fmt.Sprintf("bat=%d", bat), fmt.Sprintf("ext=%d", boolInt(external)), fmt.Sprintf("usb=%d", boolInt(usb)))
 }
 
+func (l *LifecycleLogger) Stats(summary string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.stopped {
+		return
+	}
+	clean := strings.TrimSpace(strings.NewReplacer("\r", " ", "\n", " ").Replace(summary))
+	if clean == "" {
+		return
+	}
+	l.line("stats", clean)
+}
+
 func (l *LifecycleLogger) Stop(reason string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()

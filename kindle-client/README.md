@@ -105,7 +105,8 @@ The Kindle client continuously reads its local battery/USB sysfs status and appl
 | `--light-file` | `/mnt/us/extensions/magicpad/light_mode` | File used to persist the user's chosen frontlight preset |
 | `--touch-dev` / `--keys-dev` | auto-detect | Override `/dev/input/eventX` paths |
 | `--no-display` | `false` | Disable e-ink UI rendering and window manager pause |
-| `--debug-stats` | `false` | Log privacy-safe aggregate touch/gesture counters every 10s |
+| `--log-file` | `""` (`stderr`, `/tmp/magicpad.log` in `start.sh`) | Path for privacy-safe lifecycle and stats logs (capped at 64 KiB in place) |
+| `--debug-stats` | `false` (enabled in `start.sh`) | Log privacy-safe aggregate touch/gesture counters every 60s when active (disable via `DEBUG=0` in `config`) |
 
 ---
 
