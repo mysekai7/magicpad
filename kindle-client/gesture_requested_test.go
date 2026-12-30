@@ -1,21 +1,22 @@
 package main
 
 import (
+	"fmt"
 	"math"
 	"strings"
 	"testing"
 	"time"
 )
 
-func TestMicroMoveBreaksGraceAndIncludesAccumulatedDelta(t *testing.T) {
+func TestMicroMoveBreaksGraceWithOnlyCurrentFilteredDelta(t *testing.T) {
 	g, r, c := newTestEngine()
 	frame(g, 0, 1, 400, 400)
 	syncFrame(g)
 	c.Advance(5 * time.Millisecond)
 	frame(g, 0, 1, 418, 400)
 	syncFrame(g)
-	if len(r.m) != 1 || r.m[0].Type != "move" || math.Abs(r.m[0].DX-18*g.scale) > 0.001 {
-		t.Fatalf("messages=%+v, want accumulated 18px move", r.m)
+	if len(r.m) != 1 || r.m[0].Type != "move" || r.m[0].DX <= 0 || r.m[0].DX >= 18*g.scale {
+		t.Fatalf("messages=%+v, want only the current filtered increment", r.m)
 	}
 }
 
@@ -33,19 +34,19 @@ func TestSlightlyRolledTapStillClicks(t *testing.T) {
 		t.Fatalf("6px tap should cleanly click without moving, got: %+v", r.m)
 	}
 
-	// 16px leftward fingertip roll during a 100ms tap (e.g. closing browser tabs):
+	// 17.1px leftward fingertip roll during a 100ms tap (e.g. closing browser tabs):
 	// MUST NOT move the cursor before clicking!
 	r.m = nil
 	c.Advance(300 * time.Millisecond)
 	frame(g, 0, 2, 400, 400)
 	syncFrame(g)
-	c.Advance(50 * time.Millisecond)
-	frame(g, 0, 2, 384, 400)
+	c.Advance(100 * time.Millisecond)
+	frame(g, 0, 2, 383, 400)
 	syncFrame(g)
-	c.Advance(50 * time.Millisecond)
+	c.Advance(1 * time.Millisecond)
 	lift(g, 0)
 	if len(r.m) != 1 || r.m[0].Type != "click" || r.m[0].Button != "left" {
-		t.Fatalf("16px rolled tap must click with ZERO cursor drift, got: %+v", r.m)
+		t.Fatalf("17.1px slow rolled tap must click with ZERO cursor drift, got: %+v", r.m)
 	}
 }
 
@@ -53,12 +54,18 @@ func TestSlowMicroAimingMovesAfterTapShield(t *testing.T) {
 	g, r, c := newTestEngine()
 	frame(g, 0, 1, 400, 400)
 	syncFrame(g)
-	c.Advance(170 * time.Millisecond)
-	frame(g, 0, 1, 410, 400)
+	c.Advance(50 * time.Millisecond)
+	frame(g, 0, 1, 404, 400)
+	syncFrame(g)
+	c.Advance(50 * time.Millisecond)
+	frame(g, 0, 1, 408, 400)
+	syncFrame(g)
+	c.Advance(70 * time.Millisecond)
+	frame(g, 0, 1, 412, 400)
 	syncFrame(g)
 	lift(g, 0)
-	if len(r.m) != 1 || r.m[0].Type != "move" || math.Abs(r.m[0].DX-10*g.scale) > 0.001 {
-		t.Fatalf("expected 10px precision micro-move after 160ms without click, got: %+v", r.m)
+	if len(r.m) == 0 || r.m[len(r.m)-1].Type != "move" || r.m[len(r.m)-1].DX <= 0 {
+		t.Fatalf("expected a precision micro-move after 160ms without click, got: %+v", r.m)
 	}
 }
 
@@ -201,4 +208,122 @@ func TestScrollTouchDownCancelsRecentMomentum(t *testing.T) {
 	if cancelAfter != cancelBefore+1 {
 		t.Fatalf("messages=%+v, want one momentum cancel", r.m)
 	}
+}
+
+func TestFastSwipeBreaksShieldWithOnlyIncrementalDelta(t *testing.T) {
+	g, r, c := newTestEngine()
+	frame(g, 0, 1, 400, 400)
+	syncFrame(g)
+	c.Advance(20 * time.Millisecond)
+	frame(g, 0, 1, 412, 400)
+	syncFrame(g)
+	if len(r.m) != 1 || r.m[0].Type != "move" || r.m[0].DX <= 0 || r.m[0].DX >= 12*g.scale {
+		t.Fatalf("messages=%+v, want one incremental filtered move below the 12px raw jump", r.m)
+	}
+}
+
+func TestVerticalScrollLocksAcrossSmallTilts(t *testing.T) {
+	for _, tilt := range []float64{5, 10, 15} {
+		t.Run(fmt.Sprintf("%.0f_degrees", tilt), func(t *testing.T) {
+			g, r, c := newTestEngine()
+			frame(g, 0, 1, 400, 400)
+			frame(g, 1, 2, 500, 400)
+			syncFrame(g)
+			x, y := 400.0, 400.0
+			for i := 0; i < 25; i++ {
+				c.Advance(20 * time.Millisecond)
+				y += 20
+				x += 20 * math.Tan(tilt*math.Pi/180)
+				frame(g, 0, 1, int(math.Round(x)), int(math.Round(y)))
+				frame(g, 1, 2, int(math.Round(x+100)), int(math.Round(y)))
+				syncFrame(g)
+				if g.scrollLock != "vertical" {
+					t.Fatalf("tilt %.0f° lost vertical lock at frame %d, messages=%+v", tilt, i, r.m)
+				}
+				if got := r.m[len(r.m)-1]; got.Type == "scrollMove" && math.Abs(got.DX) > 1e-9 {
+					t.Fatalf("tilt %.0f° emitted lateral scroll %+v", tilt, got)
+				}
+			}
+		})
+	}
+}
+
+func TestVerticalAndHorizontalScrollUnlockAfterTwoTurnReports(t *testing.T) {
+	t.Run("vertical", func(t *testing.T) {
+		g, r, c := newTestEngine()
+		frame(g, 0, 1, 400, 400)
+		frame(g, 1, 2, 500, 400)
+		syncFrame(g)
+		c.Advance(20 * time.Millisecond)
+		frame(g, 0, 1, 402, 420)
+		frame(g, 1, 2, 502, 420)
+		syncFrame(g)
+		if g.scrollLock != "vertical" {
+			t.Fatalf("initial lock=%q", g.scrollLock)
+		}
+		for i := 0; i < 2; i++ {
+			c.Advance(20 * time.Millisecond)
+			frame(g, 0, 1, 422+20*i, 420)
+			frame(g, 1, 2, 522+20*i, 420)
+			syncFrame(g)
+		}
+		if g.scrollLock != "free" {
+			t.Fatalf("vertical lock=%q after turn, messages=%+v", g.scrollLock, r.m)
+		}
+	})
+
+	t.Run("horizontal", func(t *testing.T) {
+		g, r, c := newTestEngine()
+		frame(g, 0, 1, 400, 400)
+		frame(g, 1, 2, 500, 400)
+		syncFrame(g)
+		c.Advance(20 * time.Millisecond)
+		frame(g, 0, 1, 420, 402)
+		frame(g, 1, 2, 520, 402)
+		syncFrame(g)
+		if g.scrollLock != "horizontal" {
+			t.Fatalf("initial lock=%q", g.scrollLock)
+		}
+		for i := 0; i < 2; i++ {
+			c.Advance(20 * time.Millisecond)
+			frame(g, 0, 1, 420, 422+20*i)
+			frame(g, 1, 2, 520, 422+20*i)
+			syncFrame(g)
+		}
+		if g.scrollLock != "free" {
+			t.Fatalf("horizontal lock=%q after turn, messages=%+v", g.scrollLock, r.m)
+		}
+	})
+}
+
+func TestStaggeredSecondFingerRebasesOnlySlowShortMove(t *testing.T) {
+	t.Run("slow short move rebases", func(t *testing.T) {
+		g, r, c := newTestEngine()
+		frame(g, 0, 1, 400, 400)
+		syncFrame(g)
+		c.Advance(60 * time.Millisecond)
+		frame(g, 0, 1, 412, 400)
+		syncFrame(g)
+		c.Advance(10 * time.Millisecond)
+		frame(g, 1, 2, 500, 400)
+		syncFrame(g)
+		if len(r.m) != 0 || g.startCount != 2 || g.mode != "" {
+			t.Fatalf("messages=%+v startCount=%d mode=%q, want clean rebase", r.m, g.startCount, g.mode)
+		}
+	})
+
+	t.Run("fast long move stays move", func(t *testing.T) {
+		g, r, c := newTestEngine()
+		frame(g, 0, 1, 400, 400)
+		syncFrame(g)
+		c.Advance(50 * time.Millisecond)
+		frame(g, 0, 1, 440, 400)
+		syncFrame(g)
+		c.Advance(10 * time.Millisecond)
+		frame(g, 1, 2, 500, 400)
+		syncFrame(g)
+		if g.mode != "move" || len(r.m) == 0 || r.m[0].Type != "move" {
+			t.Fatalf("messages=%+v mode=%q, want move preserved", r.m, g.mode)
+		}
+	})
 }

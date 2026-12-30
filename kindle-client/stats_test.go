@@ -16,13 +16,15 @@ func TestStatsTrackerSummaryIsAggregateOnly(t *testing.T) {
 	s.RecordEvent(Message{Type: "move"})
 	s.RecordTap(20*time.Millisecond, 4)
 	s.RecordShortcut()
-	s.RecordUntappedLift()
+	s.RecordUntappedLiftFor(1)
+	s.RecordUntappedLiftFor(2)
+	s.RecordUntappedLiftFor(3)
 	s.PrintSummary()
 	out := b.String()
 	if strings.Contains(out, "\n\n") || strings.Count(out, "\n") != 1 {
 		t.Fatalf("summary is not a single line: %q", out)
 	}
-	for _, want := range []string{"click_l:1", "move:1", "shortcut:1", "untapped=1", "tap_avg_ms", "diag=spike_drop:0"} {
+	for _, want := range []string{"click_l:1", "move:1", "shortcut:1", "untapped=3", "untap_1f:1", "untap_2f:1", "untap_3f:1", "tap_avg_ms", "diag=spike_drop:0"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("summary=%q missing %q", out, want)
 		}

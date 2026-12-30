@@ -183,12 +183,88 @@ func TestMoveDTIsBoundedAfterLongHold(t *testing.T) {
 			moves = append(moves, m)
 		}
 	}
-	if len(moves) < 2 {
-		t.Fatalf("moves=%+v", r.m)
+	if len(moves) != 2 {
+		t.Fatalf("moves=%+v, want both post-hold moves preserved", r.m)
+	}
+	if math.Abs(moves[0].DX-20*g.scale) > 0.01 {
+		t.Fatalf("first post-hold move=%+v, want raw 20px increment without catch-up", moves[0])
 	}
 	for _, m := range moves {
 		if m.DT < 0.004 || m.DT > 0.1 {
 			t.Fatalf("unbounded dt=%v in %+v", m.DT, moves)
+		}
+	}
+}
+
+func TestOneFingerSlotSwitchAfterTwoFingerDoesNotJump(t *testing.T) {
+	g, r, c := newTestEngine()
+	// Finger 0 moves fast (>800 px/s, >35px), so finger 1 landing rejects rebase.
+	frame(g, 0, 1, 400, 400)
+	syncFrame(g)
+	c.Advance(20 * time.Millisecond)
+	frame(g, 0, 1, 450, 400)
+	syncFrame(g)
+	c.Advance(20 * time.Millisecond)
+	frame(g, 0, 1, 450, 400)
+	frame(g, 1, 2, 700, 400)
+	syncFrame(g)
+	// Finger 0 lifts while stationary Finger 1 remains; must NOT jump toward slot 1.
+	r.m = nil
+	c.Advance(20 * time.Millisecond)
+	lift(g, 0)
+	c.Advance(20 * time.Millisecond)
+	frame(g, 1, 2, 700, 400)
+	syncFrame(g)
+	for _, m := range r.m {
+		if m.Type == "move" && (math.Abs(m.DX) > 5 || math.Abs(m.DY) > 5) {
+			t.Fatalf("slot switch emitted spurious cursor jump: %+v", r.m)
+		}
+	}
+}
+
+func TestSingleFrameScrollStartUsesRealFrameDurationForVelocity(t *testing.T) {
+	g, r, c := newTestEngine()
+	frame(g, 0, 1, 400, 400)
+	frame(g, 1, 2, 500, 400)
+	syncFrame(g)
+	c.Advance(20 * time.Millisecond)
+	frame(g, 0, 1, 400, 420)
+	frame(g, 1, 2, 500, 420)
+	syncFrame(g)
+	c.Advance(20 * time.Millisecond)
+	lift(g, 0)
+	lift(g, 1)
+	for _, m := range r.m {
+		if m.Type == "scrollEnd" {
+			// 20px / 0.020s = 1000 px/s * (1.15 * 0.65) = 747.5 (NOT ~3737.5 from 4ms clamp!).
+			if math.Abs(m.VY) > 1200 {
+				t.Fatalf("artificial scrollEnd momentum spike: %+v", m)
+			}
+			return
+		}
+	}
+	t.Fatalf("expected scrollEnd, got %+v", r.m)
+}
+
+func TestCommittedMoveRebaseAllowsScrollWithoutSurpriseRightClick(t *testing.T) {
+	g, r, c := newTestEngine()
+	frame(g, 0, 1, 400, 400)
+	syncFrame(g)
+	c.Advance(30 * time.Millisecond)
+	frame(g, 0, 1, 415, 400)
+	syncFrame(g)
+	c.Advance(30 * time.Millisecond)
+	frame(g, 0, 1, 425, 400) // moved=25px (<35px), speed ~416 px/s (<800), entered move
+	syncFrame(g)
+	c.Advance(20 * time.Millisecond)
+	frame(g, 1, 2, 560, 410) // 2nd finger lands at 80ms <= 120ms -> rebase
+	syncFrame(g)
+	c.Advance(20 * time.Millisecond)
+	lift(g, 0)
+	lift(g, 1)
+	for _, m := range r.m {
+		if m.Type == "click" && m.Button == "right" {
+			t.Fatalf("committed 25px move should not emit surprise right-click on lift: %+v", r.m)
 		}
 	}
 }

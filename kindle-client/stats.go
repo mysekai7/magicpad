@@ -134,11 +134,23 @@ func (s *StatsTracker) RecordTap(duration time.Duration, travel float64) {
 }
 
 func (s *StatsTracker) RecordUntappedLift() {
+	s.RecordUntappedLiftFor(0)
+}
+
+func (s *StatsTracker) RecordUntappedLiftFor(fingers int) {
 	if s == nil {
 		return
 	}
 	s.mu.Lock()
 	s.events["untapped_lifts"]++
+	switch fingers {
+	case 1:
+		s.diagnostics["untap_1f"]++
+	case 2:
+		s.diagnostics["untap_2f"]++
+	case 3:
+		s.diagnostics["untap_3f"]++
+	}
 	s.eventRecords++
 	s.mu.Unlock()
 }
@@ -170,7 +182,7 @@ func (s *StatsTracker) summaryLocked() string {
 	}
 	count := func(name string) uint64 { return s.events[name] }
 	diag := func(name string) uint64 { return s.diagnostics[name] }
-	return fmt.Sprintf("frames=%d hz=%.1f dt_avg_ms=%.1f dt_max_ms=%.1f events=move:%d,click_l:%d,click_r:%d,click_m:%d,scroll:%d,pinch:%d,swipe:%d,drag:%d,shortcut:%d untapped=%d taps=%d tap_avg_ms=%.1f tap_max_ms=%.1f travel_avg_px=%.1f travel_max_px=%.1f diag=spike_drop:%d,syn_drop:%d,shield_break:%d,drag_lock:%d,drag_lock_to:%d,rclick_rebase:%d,scroll_h:%d", s.frames, hz, avgDT, float64(s.maxFrameDT.Microseconds())/1000, count("move"), count("click_left"), count("click_right"), count("click_middle"), count("scroll"), count("pinch"), count("swipe"), count("phys_drag"), count("shortcut"), count("untapped_lifts"), s.taps, avgTap, float64(s.maxTap.Microseconds())/1000, avgTravel, s.maxTravel, diag("spike_drop"), diag("syn_drop"), diag("tap_shield_break"), diag("drag_lock"), diag("drag_lock_timeout"), diag("rclick_rebase"), diag("scroll_h_unlock"))
+	return fmt.Sprintf("frames=%d hz=%.1f dt_avg_ms=%.1f dt_max_ms=%.1f events=move:%d,click_l:%d,click_r:%d,click_m:%d,scroll:%d,pinch:%d,swipe:%d,drag:%d,shortcut:%d untapped=%d taps=%d tap_avg_ms=%.1f tap_max_ms=%.1f travel_avg_px=%.1f travel_max_px=%.1f diag=spike_drop:%d,syn_drop:%d,shield_break:%d,drag_lock:%d,drag_lock_to:%d,rclick_rebase:%d,scroll_h:%d,untap_1f:%d,untap_2f:%d,untap_3f:%d", s.frames, hz, avgDT, float64(s.maxFrameDT.Microseconds())/1000, count("move"), count("click_left"), count("click_right"), count("click_middle"), count("scroll"), count("pinch"), count("swipe"), count("phys_drag"), count("shortcut"), count("untapped_lifts"), s.taps, avgTap, float64(s.maxTap.Microseconds())/1000, avgTravel, s.maxTravel, diag("spike_drop"), diag("syn_drop"), diag("tap_shield_break"), diag("drag_lock"), diag("drag_lock_timeout"), diag("rclick_rebase"), diag("scroll_h_unlock"), diag("untap_1f"), diag("untap_2f"), diag("untap_3f"))
 }
 
 func (s *StatsTracker) Summary() string {
