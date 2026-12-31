@@ -69,7 +69,7 @@ func TestSlowMicroAimingMovesAfterTapShield(t *testing.T) {
 	}
 }
 
-func TestVerticalScrollAxisLockAndLateralUnlock(t *testing.T) {
+func TestTwoFingerScrollPreservesTiltedAndCurvedDeltas(t *testing.T) {
 	g, r, c := newTestEngine()
 	frame(g, 0, 1, 400, 400)
 	frame(g, 1, 2, 500, 400)
@@ -78,31 +78,22 @@ func TestVerticalScrollAxisLockAndLateralUnlock(t *testing.T) {
 	frame(g, 0, 1, 402, 420)
 	frame(g, 1, 2, 502, 420)
 	syncFrame(g)
-	if g.scrollLock != "vertical" {
-		t.Fatalf("lock=%q, messages=%+v", g.scrollLock, r.m)
-	}
-	if got := r.m[len(r.m)-1]; got.Type != "scrollMove" || math.Abs(got.DX) > 0.001 {
-		t.Fatalf("locked scroll=%+v", got)
+	if got := r.m[len(r.m)-1]; got.Type != "scrollMove" || got.DX == 0 || got.DY == 0 {
+		t.Fatalf("tilted scroll=%+v, want full 2D delta", got)
 	}
 	c.Advance(20 * time.Millisecond)
 	frame(g, 0, 1, 438, 420)
 	frame(g, 1, 2, 538, 420)
 	syncFrame(g)
-	if g.scrollLock != "vertical" {
-		t.Fatalf("lock=%q after 36px post-lock lateral drift", g.scrollLock)
-	}
-	if got := r.m[len(r.m)-1]; got.Type != "scrollMove" || math.Abs(got.DX) > 0.001 {
-		t.Fatalf("locked scroll=%+v", got)
+	if got := r.m[len(r.m)-1]; got.Type != "scrollMove" || got.DX <= 0 || got.DY != 0 {
+		t.Fatalf("curved scroll=%+v, want full 2D delta", got)
 	}
 	c.Advance(20 * time.Millisecond)
 	frame(g, 0, 1, 439, 420)
 	frame(g, 1, 2, 539, 420)
 	syncFrame(g)
-	if g.scrollLock != "free" {
-		t.Fatalf("lock=%q after 37px post-lock lateral drift", g.scrollLock)
-	}
-	if got := r.m[len(r.m)-1]; got.Type != "scrollMove" || got.DX <= 0 {
-		t.Fatalf("unlocked scroll=%+v", got)
+	if got := r.m[len(r.m)-1]; got.Type != "scrollMove" || got.DX <= 0 || got.DY != 0 {
+		t.Fatalf("continued curved scroll=%+v, want full 2D delta", got)
 	}
 }
 
@@ -222,7 +213,7 @@ func TestFastSwipeBreaksShieldWithOnlyIncrementalDelta(t *testing.T) {
 	}
 }
 
-func TestVerticalScrollLocksAcrossSmallTilts(t *testing.T) {
+func TestTwoFingerScrollPreservesSmallTilts(t *testing.T) {
 	for _, tilt := range []float64{5, 10, 15} {
 		t.Run(fmt.Sprintf("%.0f_degrees", tilt), func(t *testing.T) {
 			g, r, c := newTestEngine()
@@ -237,18 +228,15 @@ func TestVerticalScrollLocksAcrossSmallTilts(t *testing.T) {
 				frame(g, 0, 1, int(math.Round(x)), int(math.Round(y)))
 				frame(g, 1, 2, int(math.Round(x+100)), int(math.Round(y)))
 				syncFrame(g)
-				if g.scrollLock != "vertical" {
-					t.Fatalf("tilt %.0f° lost vertical lock at frame %d, messages=%+v", tilt, i, r.m)
-				}
-				if got := r.m[len(r.m)-1]; got.Type == "scrollMove" && math.Abs(got.DX) > 1e-9 {
-					t.Fatalf("tilt %.0f° emitted lateral scroll %+v", tilt, got)
+				if got := r.m[len(r.m)-1]; got.Type != "scrollMove" || got.DX == 0 || got.DY == 0 {
+					t.Fatalf("tilt %.0f° emitted incomplete scroll at frame %d: %+v", tilt, i, got)
 				}
 			}
 		})
 	}
 }
 
-func TestVerticalAndHorizontalScrollUnlockAfterTwoTurnReports(t *testing.T) {
+func TestTwoFingerScrollPreservesBothAxesAfterTurnReports(t *testing.T) {
 	t.Run("vertical", func(t *testing.T) {
 		g, r, c := newTestEngine()
 		frame(g, 0, 1, 400, 400)
@@ -258,17 +246,14 @@ func TestVerticalAndHorizontalScrollUnlockAfterTwoTurnReports(t *testing.T) {
 		frame(g, 0, 1, 402, 420)
 		frame(g, 1, 2, 502, 420)
 		syncFrame(g)
-		if g.scrollLock != "vertical" {
-			t.Fatalf("initial lock=%q", g.scrollLock)
-		}
 		for i := 0; i < 2; i++ {
 			c.Advance(20 * time.Millisecond)
 			frame(g, 0, 1, 422+20*i, 420)
 			frame(g, 1, 2, 522+20*i, 420)
 			syncFrame(g)
-		}
-		if g.scrollLock != "free" {
-			t.Fatalf("vertical lock=%q after turn, messages=%+v", g.scrollLock, r.m)
+			if got := r.m[len(r.m)-1]; got.Type != "scrollMove" || got.DX <= 0 || got.DY != 0 {
+				t.Fatalf("vertical curve scroll=%+v, want full 2D delta", got)
+			}
 		}
 	})
 
@@ -281,17 +266,14 @@ func TestVerticalAndHorizontalScrollUnlockAfterTwoTurnReports(t *testing.T) {
 		frame(g, 0, 1, 420, 402)
 		frame(g, 1, 2, 520, 402)
 		syncFrame(g)
-		if g.scrollLock != "horizontal" {
-			t.Fatalf("initial lock=%q", g.scrollLock)
-		}
 		for i := 0; i < 2; i++ {
 			c.Advance(20 * time.Millisecond)
 			frame(g, 0, 1, 420, 422+20*i)
 			frame(g, 1, 2, 520, 422+20*i)
 			syncFrame(g)
-		}
-		if g.scrollLock != "free" {
-			t.Fatalf("horizontal lock=%q after turn, messages=%+v", g.scrollLock, r.m)
+			if got := r.m[len(r.m)-1]; got.Type != "scrollMove" || got.DX != 0 || got.DY <= 0 {
+				t.Fatalf("horizontal curve scroll=%+v, want full 2D delta", got)
+			}
 		}
 	})
 }

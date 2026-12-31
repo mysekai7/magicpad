@@ -126,8 +126,8 @@ public enum TitlebarDetector {
         displayBounds.contains(where: { display in
             windowFrame.minX <= display.minX + 1 &&
             windowFrame.minY <= display.minY + 1 &&
-            windowFrame.width >= display.width - 2 &&
-            windowFrame.height >= display.height - 2
+            windowFrame.maxX >= display.maxX - 1 &&
+            windowFrame.maxY >= display.maxY - 1
         })
     }
 
@@ -188,7 +188,7 @@ public enum TitlebarDetector {
 public final class AXTitlebarDetector: TitlebarDetecting, @unchecked Sendable {
     private let systemWide: AXUIElement
     private let cursorDetector: CursorDetecting
-    private let messagingTimeout: Float = 0.05
+    private let messagingTimeout: Float = 0.08
 
     public init(cursorDetector: CursorDetecting = SystemCursorDetector()) {
         self.cursorDetector = cursorDetector

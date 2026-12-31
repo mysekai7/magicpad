@@ -233,6 +233,32 @@ final class TitlebarDetectorTests: XCTestCase {
         XCTAssertFalse(TitlebarDetector.shouldDragWindow(point: CGPoint(x: 200, y: 120), hitRole: "AXGroup", hitSubrole: nil, ancestorRoles: [], windowFrame: frame, windowSubrole: "AXDesktop", isFullScreen: false))
     }
 
+    func testOffsetSecondaryDisplayDoesNotLookFullscreen() {
+        let primary = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+        let secondary = CGRect(x: -3440, y: -145, width: 3440, height: 1440)
+        let normalWindow = CGRect(x: -2304, y: -90, width: 1965, height: 1353)
+
+        XCTAssertFalse(TitlebarDetector.isFullScreenFrame(normalWindow, displayBounds: [primary, secondary]))
+        XCTAssertTrue(TitlebarDetector.shouldDragWindow(
+            point: CGPoint(x: -2200, y: -50),
+            hitRole: "AXGroup",
+            hitSubrole: nil,
+            ancestorRoles: [],
+            windowFrame: normalWindow,
+            windowSubrole: "AXStandardWindow",
+            isFullScreen: false,
+            displayBounds: [primary, secondary]
+        ))
+    }
+
+    func testActualFullscreenFramesCoverTheirDisplayEdges() {
+        let primary = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+        let secondary = CGRect(x: -3440, y: -145, width: 3440, height: 1440)
+
+        XCTAssertTrue(TitlebarDetector.isFullScreenFrame(secondary, displayBounds: [primary, secondary]))
+        XCTAssertTrue(TitlebarDetector.isFullScreenFrame(primary, displayBounds: [primary, secondary]))
+    }
+
     func testResizeBorderDetectionAndRejections() {
         // Left, right, top, bottom edges and corners (both slightly inside and slightly outside ±6pt)
         XCTAssertTrue(TitlebarDetector.isOnResizeBorder(point: CGPoint(x: 100, y: 300), windowFrame: frame, windowSubrole: "AXStandardWindow", hitRole: "AXWindow", ancestorRoles: [], isFullScreen: false))
@@ -300,6 +326,99 @@ final class ScrollGestureRouterTests: XCTestCase {
         router.reset()
         XCTAssertEqual(router.state, .inactive)
         XCTAssertEqual(router.scrollMove(now: start, dx: 1, dy: 1), .none)
+    }
+
+    func testVerticalTiltsStayLockedAndEndVelocityZeroesHorizontalAxis() {
+        for degrees in [5.0, 10.0, 15.0] {
+            var router = ScrollGestureRouter()
+            let start = Date(timeIntervalSince1970: 100)
+            XCTAssertEqual(router.scrollStart(now: start, activeDrag: false, isOverTitlebar: false), .startScroll)
+            let dx = 5 * tan(degrees * Double.pi / 180)
+            for index in 0..<5 {
+                let route = router.scrollMove(now: start.addingTimeInterval(Double(index + 1) * 0.02), dx: dx, dy: 5)
+                if index >= 2 {
+                    guard case let .scrollMove(actualDX, _) = route else {
+                        return XCTFail("expected scroll move for \(degrees)° tilt")
+                    }
+                    XCTAssertEqual(actualDX, 0, accuracy: 0.0001)
+                }
+            }
+            XCTAssertEqual(router.scrollEnd(vx: 80, vy: 120), .endScroll(vx: 0, vy: 120))
+        }
+    }
+
+    func testSustainedThirtyDegreeTurnUnlocksAfterTwoReports() {
+        var router = ScrollGestureRouter()
+        let start = Date(timeIntervalSince1970: 100)
+        XCTAssertEqual(router.scrollStart(now: start, activeDrag: false, isOverTitlebar: false), .startScroll)
+        _ = router.scrollMove(now: start.addingTimeInterval(0.02), dx: 0, dy: 14)
+
+        let firstTurn = router.scrollMove(now: start.addingTimeInterval(0.04), dx: 10, dy: 0)
+        guard case let .scrollMove(firstDX, _) = firstTurn else { return XCTFail("expected first turn report") }
+        XCTAssertEqual(firstDX, 0, accuracy: 0.0001)
+
+        let secondTurn = router.scrollMove(now: start.addingTimeInterval(0.06), dx: 10, dy: 0)
+        guard case let .scrollMove(secondDX, secondDY) = secondTurn else { return XCTFail("expected second turn report") }
+        XCTAssertEqual(secondDX, 10, accuracy: 0.0001)
+        XCTAssertEqual(secondDY, 0, accuracy: 0.0001)
+    }
+
+    func testHorizontalLockIsMirrored() {
+        var router = ScrollGestureRouter()
+        let start = Date(timeIntervalSince1970: 100)
+        XCTAssertEqual(router.scrollStart(now: start, activeDrag: false, isOverTitlebar: false), .startScroll)
+        for index in 0..<4 {
+            let route = router.scrollMove(now: start.addingTimeInterval(Double(index + 1) * 0.02), dx: 5, dy: 0.4)
+            if index >= 2 {
+                guard case let .scrollMove(_, actualDY) = route else { return XCTFail("expected scroll move") }
+                XCTAssertEqual(actualDY, 0, accuracy: 0.0001)
+            }
+        }
+        XCTAssertEqual(router.scrollEnd(vx: 120, vy: 80), .endScroll(vx: 120, vy: 0))
+    }
+
+    func testDiagonalInitialMovementRemainsFree() {
+        var router = ScrollGestureRouter()
+        let start = Date(timeIntervalSince1970: 100)
+        XCTAssertEqual(router.scrollStart(now: start, activeDrag: false, isOverTitlebar: false), .startScroll)
+        XCTAssertEqual(router.scrollMove(now: start.addingTimeInterval(0.02), dx: 10, dy: 10), .scrollMove(dx: 10, dy: 10))
+        XCTAssertEqual(router.scrollEnd(vx: 100, vy: 100), .endScroll(vx: 100, vy: 100))
+    }
+
+    func testWindowDraggingNeverLocksEitherAxis() {
+        let start = Date(timeIntervalSince1970: 100)
+        var vertical = ScrollGestureRouter()
+        XCTAssertEqual(vertical.scrollStart(now: start, activeDrag: false, isOverTitlebar: true), .startWindowDrag)
+        let verticalDeltas = [(dx: 0.0, dy: 10.0), (dx: 1.76, dy: 10.0), (dx: 1.76, dy: 10.0)]
+        for (index, delta) in verticalDeltas.enumerated() {
+            let route = vertical.scrollMove(now: start.addingTimeInterval(Double(index + 1) * 0.02), dx: delta.dx, dy: delta.dy)
+            guard case let .windowDragMove(actualDX, actualDY, _) = route else { return XCTFail("expected vertical window drag move") }
+            XCTAssertEqual(actualDY, delta.dy)
+            XCTAssertEqual(actualDX, delta.dx)
+        }
+
+        var horizontal = ScrollGestureRouter()
+        XCTAssertEqual(horizontal.scrollStart(now: start, activeDrag: false, isOverTitlebar: true), .startWindowDrag)
+        let horizontalDeltas = [(dx: 10.0, dy: 0.0), (dx: 10.0, dy: 1.76), (dx: 10.0, dy: 1.76)]
+        for (index, delta) in horizontalDeltas.enumerated() {
+            let route = horizontal.scrollMove(now: start.addingTimeInterval(Double(index + 1) * 0.02), dx: delta.dx, dy: delta.dy)
+            guard case let .windowDragMove(actualDX, actualDY, _) = route else { return XCTFail("expected horizontal window drag move") }
+            XCTAssertEqual(actualDX, delta.dx)
+            XCTAssertEqual(actualDY, delta.dy)
+        }
+    }
+
+    func testWallClockRollbackRebasesScrollWindowCleanly() {
+        var router = ScrollGestureRouter()
+        let start = Date(timeIntervalSince1970: 100)
+        XCTAssertEqual(router.scrollStart(now: start, activeDrag: false, isOverTitlebar: false), .startScroll)
+        // Acquire vertical lock first.
+        _ = router.scrollMove(now: start.addingTimeInterval(0.02), dx: 0, dy: 20)
+        // Wall clock steps backward by 5s, followed by a clear horizontal turn -> must still unlock in 2 frames.
+        let rolledBack = start.addingTimeInterval(-5.0)
+        XCTAssertEqual(router.scrollMove(now: rolledBack, dx: 12, dy: 0), .scrollMove(dx: 0, dy: 0))
+        XCTAssertEqual(router.scrollMove(now: rolledBack.addingTimeInterval(0.02), dx: 12, dy: 0), .scrollMove(dx: 12, dy: 0))
+        XCTAssertEqual(router.scrollEnd(vx: 150, vy: 0), .endScroll(vx: 150, vy: 0))
     }
 }
 

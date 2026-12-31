@@ -79,8 +79,6 @@ type GestureEngine struct {
 	exitFired                                       bool
 	cooldown                                        bool
 	scrollSamples                                   []scrollSample
-	scrollLock                                      string
-	scrollUnlockFrames                              int
 	oneFingerFilter                                 OneEuroFilter
 	oneFingerSlot                                   int
 	oneFingerSpeed                                  float64
@@ -151,8 +149,6 @@ func (g *GestureEngine) Reset() {
 	g.exitFired = false
 	g.shortcut = -1
 	g.scrollSamples = nil
-	g.scrollLock = ""
-	g.scrollUnlockFrames = 0
 	g.resetOneFingerState()
 	g.prevFrameAt = time.Time{}
 	g.suppressRightClick = false
@@ -417,8 +413,6 @@ func (g *GestureEngine) frame() {
 		g.shortcut = -1
 		g.ignored = false
 		g.scrollSamples = nil
-		g.scrollLock = ""
-		g.scrollUnlockFrames = 0
 		g.suppressRightClick = false
 		g.resetOneFingerState()
 		if n == 1 {
@@ -498,7 +492,6 @@ func (g *GestureEngine) frame() {
 			g.doubleCandidate = false
 			g.secondTapOfLock = false
 			g.scrollSamples = nil
-			g.scrollUnlockFrames = 0
 			g.resetOneFingerState()
 		} else if !g.cooldown && (g.mode == "" || (g.mode == "move" && now.Sub(g.started) <= 120*time.Millisecond && g.moved < 35 && g.oneFingerSpeed < 800)) {
 			if g.mode == "move" && n == 2 && g.stats != nil {
@@ -523,7 +516,6 @@ func (g *GestureEngine) frame() {
 			g.doubleCandidate = false
 			g.secondTapOfLock = false
 			g.scrollSamples = nil
-			g.scrollUnlockFrames = 0
 			g.resetOneFingerState()
 		}
 	}
@@ -734,8 +726,6 @@ func (g *GestureEngine) update(now time.Time, current map[int]TouchPoint) {
 			}
 			if g.mode == "" && travel > 12 {
 				g.mode = "scroll"
-				g.scrollLock = ""
-				g.scrollUnlockFrames = 0
 				pcx, pcy := centroid(g.prev)
 				prevT := g.prevFrameAt
 				if prevT.IsZero() || !prevT.Before(now) {
@@ -748,52 +738,6 @@ func (g *GestureEngine) update(now time.Time, current map[int]TouchPoint) {
 		if g.mode == "scroll" {
 			pcx, pcy := centroid(g.prev)
 			dx, dy := cx-pcx, cy-pcy
-			winDX, winDY := g.scrollWindowDisplacement(now, cx, cy)
-			windowDistance := math.Hypot(winDX, winDY)
-			if g.scrollLock == "" && windowDistance >= 18 {
-				thetaV := math.Atan2(math.Abs(winDX), math.Abs(winDY))
-				thetaH := math.Atan2(math.Abs(winDY), math.Abs(winDX))
-				const lockAngle = 20 * math.Pi / 180
-				switch {
-				case thetaV <= lockAngle:
-					g.scrollLock = "vertical"
-					g.scrollUnlockFrames = 0
-				case thetaH <= lockAngle:
-					g.scrollLock = "horizontal"
-					g.scrollUnlockFrames = 0
-				default:
-					g.scrollLock = "free"
-				}
-			}
-			if g.scrollLock == "vertical" {
-				dx = 0
-				if windowDistance >= 12 && math.Atan2(math.Abs(winDX), math.Abs(winDY)) >= 30*math.Pi/180 {
-					g.scrollUnlockFrames++
-				} else {
-					g.scrollUnlockFrames = 0
-				}
-				if g.scrollUnlockFrames >= 2 {
-					g.scrollLock = "free"
-					if g.stats != nil {
-						g.stats.RecordCounter("scroll_h_unlock")
-					}
-					dx = cx - pcx
-				}
-			} else if g.scrollLock == "horizontal" {
-				dy = 0
-				if windowDistance >= 12 && math.Atan2(math.Abs(winDY), math.Abs(winDX)) >= 30*math.Pi/180 {
-					g.scrollUnlockFrames++
-				} else {
-					g.scrollUnlockFrames = 0
-				}
-				if g.scrollUnlockFrames >= 2 {
-					g.scrollLock = "free"
-					if g.stats != nil {
-						g.stats.RecordCounter("scroll_h_unlock")
-					}
-					dy = cy - pcy
-				}
-			}
 			ss := g.scale * 0.65
 			g.send(Message{Type: "scrollMove", DX: dx * ss, DY: dy * ss})
 			g.scrollSamples = append(g.scrollSamples, scrollSample{x: cx, y: cy, t: now})
@@ -843,14 +787,6 @@ func (g *GestureEngine) trimScrollSamples(now time.Time) {
 	}
 }
 
-func (g *GestureEngine) scrollWindowDisplacement(now time.Time, x, y float64) (float64, float64) {
-	g.trimScrollSamples(now)
-	if len(g.scrollSamples) == 0 {
-		return 0, 0
-	}
-	oldest := g.scrollSamples[0]
-	return x - oldest.x, y - oldest.y
-}
 func (g *GestureEngine) finish(now time.Time) {
 	if g.ignored {
 		g.resetAfterAllUp()
@@ -952,8 +888,6 @@ func (g *GestureEngine) resetAfterAllUp() {
 	g.ignored = false
 	g.shortcut = -1
 	g.scrollSamples = nil
-	g.scrollLock = ""
-	g.scrollUnlockFrames = 0
 	g.suppressRightClick = false
 	g.resetOneFingerState()
 	g.dragLockProbeUntil = time.Time{}
@@ -994,12 +928,6 @@ func (g *GestureEngine) velocity(now time.Time) (float64, float64) {
 	}
 	vx /= weights
 	vy /= weights
-	if g.scrollLock == "vertical" {
-		vx = 0
-	}
-	if g.scrollLock == "horizontal" {
-		vy = 0
-	}
 	return vx, vy
 }
 func (g *GestureEngine) exit() {

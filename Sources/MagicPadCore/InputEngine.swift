@@ -22,6 +22,19 @@ public protocol InputInjecting: AnyObject, Sendable {
 }
 
 public struct ScrollGestureRouter: Sendable {
+    private enum AxisLock: Sendable {
+        case none
+        case vertical
+        case horizontal
+        case free
+    }
+
+    private struct ScrollSample: Sendable {
+        let x: Double
+        let y: Double
+        let at: Date
+    }
+
     public enum State: Equatable, Sendable {
         case inactive
         case scrolling
@@ -39,15 +52,21 @@ public struct ScrollGestureRouter: Sendable {
     }
 
     public private(set) var state: State = .inactive
+    private var axisLock: AxisLock = .none
+    private var scrollSamples = [ScrollSample]()
+    private var scrollPosition = (x: 0.0, y: 0.0)
+    private var unlockFrames = 0
 
     public init() {}
 
     public mutating func scrollStart(now: Date, activeDrag: Bool, isOverTitlebar: Bool) -> Route {
         guard case .inactive = state else { return .none }
+        resetAxisLock()
         if !activeDrag && isOverTitlebar {
             state = .windowDragging(lastMoveAt: now)
             return .startWindowDrag
         }
+        scrollSamples.append(ScrollSample(x: 0, y: 0, at: now))
         state = .scrolling
         return .startScroll
     }
@@ -59,8 +78,10 @@ public struct ScrollGestureRouter: Sendable {
             state = .windowDragging(lastMoveAt: now)
             return .windowDragMove(dx: dx, dy: dy, dt: dt)
         case .scrolling:
-            return .scrollMove(dx: dx, dy: dy)
+            let (lockedDX, lockedDY) = applyAxisLock(now: now, dx: dx, dy: dy)
+            return .scrollMove(dx: lockedDX, dy: lockedDY)
         case .inactive:
+            resetAxisLock()
             return .none
         }
     }
@@ -69,17 +90,102 @@ public struct ScrollGestureRouter: Sendable {
         switch state {
         case .windowDragging:
             state = .inactive
+            resetAxisLock()
             return .endWindowDrag
         case .scrolling:
             state = .inactive
-            return .endScroll(vx: vx, vy: vy)
+            let route: Route
+            switch axisLock {
+            case .vertical:
+                route = .endScroll(vx: 0, vy: vy)
+            case .horizontal:
+                route = .endScroll(vx: vx, vy: 0)
+            case .none, .free:
+                route = .endScroll(vx: vx, vy: vy)
+            }
+            resetAxisLock()
+            return route
         case .inactive:
+            resetAxisLock()
             return .none
         }
     }
 
     public mutating func reset() {
         state = .inactive
+        resetAxisLock()
+    }
+
+    private mutating func resetAxisLock() {
+        axisLock = .none
+        scrollSamples.removeAll(keepingCapacity: true)
+        scrollPosition = (0, 0)
+        unlockFrames = 0
+    }
+
+    private mutating func applyAxisLock(now: Date, dx: Double, dy: Double) -> (Double, Double) {
+        if let last = scrollSamples.last, now < last.at {
+            scrollSamples = [ScrollSample(x: scrollPosition.x, y: scrollPosition.y, at: now)]
+            unlockFrames = 0
+        }
+        scrollPosition.x += dx
+        scrollPosition.y += dy
+        scrollSamples.append(ScrollSample(x: scrollPosition.x, y: scrollPosition.y, at: now))
+
+        let cutoff = now.addingTimeInterval(-0.1)
+        while scrollSamples.count > 1 && scrollSamples[0].at < cutoff {
+            scrollSamples.removeFirst()
+        }
+        let oldest = scrollSamples[0]
+        let windowDX = scrollPosition.x - oldest.x
+        let windowDY = scrollPosition.y - oldest.y
+        let windowDistance = hypot(windowDX, windowDY)
+        let lockAngle = 20 * Double.pi / 180
+        let unlockAngle = 30 * Double.pi / 180
+
+        if axisLock == .none && windowDistance >= 13.5 {
+            let verticalAngle = atan2(abs(windowDX), abs(windowDY))
+            let horizontalAngle = atan2(abs(windowDY), abs(windowDX))
+            switch true {
+            case verticalAngle <= lockAngle:
+                axisLock = .vertical
+                unlockFrames = 0
+            case horizontalAngle <= lockAngle:
+                axisLock = .horizontal
+                unlockFrames = 0
+            default:
+                axisLock = .free
+            }
+        }
+
+        switch axisLock {
+        case .vertical:
+            if windowDistance >= 9 && atan2(abs(windowDX), abs(windowDY)) >= unlockAngle {
+                unlockFrames += 1
+            } else {
+                unlockFrames = 0
+            }
+            if unlockFrames >= 2 {
+                axisLock = .free
+                unlockFrames = 0
+                return (dx, dy)
+            }
+            return (0, dy)
+        case .horizontal:
+            if windowDistance >= 9 && atan2(abs(windowDY), abs(windowDX)) >= unlockAngle {
+                unlockFrames += 1
+            } else {
+                unlockFrames = 0
+            }
+            if unlockFrames >= 2 {
+                axisLock = .free
+                unlockFrames = 0
+                return (dx, dy)
+            }
+            return (dx, 0)
+        case .none, .free:
+            return (dx, dy)
+        }
     }
 }
 
