@@ -123,7 +123,7 @@ public struct NetworkInterfaceInfo: Sendable, Equatable {
 }
 
 public enum NetworkInterfaces {
-    public static func discover() -> [NetworkInterfaceInfo] {
+    public static func discover(activeOnly: Bool = false) -> [NetworkInterfaceInfo] {
         var result = [NetworkInterfaceInfo(name: "lo0", address: "127.0.0.1")]
         var ptr: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&ptr) == 0, let first = ptr else { return result }
@@ -134,6 +134,7 @@ public enum NetworkInterfaces {
             let ifa = item.pointee
             current = ifa.ifa_next
             guard let addr = ifa.ifa_addr, addr.pointee.sa_family == UInt8(AF_INET), let name = ifa.ifa_name else { continue }
+            if activeOnly && (ifa.ifa_flags & UInt32(IFF_UP)) == 0 { continue }
             let interface = String(cString: name)
             var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
             var storage = sockaddr_storage(); memcpy(&storage, addr, MemoryLayout<sockaddr_in>.size)

@@ -456,6 +456,50 @@ final class DisplayGeometryTests: XCTestCase {
     }
 }
 
+final class PowerAndUSBTests: XCTestCase {
+    func testSleepDarkWakeAndDisplayWakeTransitions() {
+        var gate = ServerPowerGate()
+        XCTAssertFalse(gate.isSleeping)
+        XCTAssertTrue(gate.handleWillSleep())
+        XCTAssertTrue(gate.isSleeping)
+        XCTAssertFalse(gate.handleWillSleep())
+        XCTAssertFalse(gate.handleDidWake(anyDisplayAwake: false))
+        XCTAssertTrue(gate.isSleeping)
+        XCTAssertTrue(gate.handleDidWake(anyDisplayAwake: true))
+        XCTAssertFalse(gate.isSleeping)
+        XCTAssertFalse(gate.handleScreensDidWake())
+        XCTAssertTrue(gate.handleWillSleep())
+        XCTAssertTrue(gate.handleScreensDidWake())
+        XCTAssertFalse(gate.isSleeping)
+        XCTAssertFalse(gate.handleDidWake(anyDisplayAwake: true))
+    }
+
+    func testNudgesRequireUSBInterfaceAndClientCooldown() {
+        var interfaces: [NetworkInterfaceInfo] = []
+        var time: TimeInterval = 100
+        var sent = 0
+        let nudger = USBLinkNudger(interfaces: { interfaces }, now: { time }, send: { sent += 1 })
+        nudger.nudge()
+        nudger.clientAuthenticated(remoteAddress: "10.0.0.2")
+        XCTAssertEqual(sent, 0)
+        interfaces = [NetworkInterfaceInfo(name: "usb", address: "192.168.15.201")]
+        nudger.clientAuthenticated(remoteAddress: "192.168.15.244")
+        nudger.clientAuthenticated(remoteAddress: "::ffff:192.168.15.244")
+        nudger.clientAuthenticated(remoteAddress: "192.168.15.244%en7")
+        XCTAssertEqual(sent, 0)
+        nudger.clientAuthenticated(remoteAddress: "10.0.0.2")
+        XCTAssertEqual(sent, 1)
+        time += 29.99
+        nudger.clientAuthenticated(remoteAddress: "2001:db8::1")
+        XCTAssertEqual(sent, 1)
+        time += 0.01
+        nudger.clientAuthenticated(remoteAddress: "2001:db8::1")
+        XCTAssertEqual(sent, 2)
+        nudger.nudge()
+        XCTAssertEqual(sent, 3)
+    }
+}
+
 final class SessionLeaseTests: XCTestCase {
     final class MockInput: InputInjecting, @unchecked Sendable {
         private let lock = NSLock()
@@ -528,6 +572,36 @@ final class SessionLeaseTests: XCTestCase {
         session.disconnect(client)
         waitForSession()
         XCTAssertGreaterThanOrEqual(input.releaseCount(), 2)
+    }
+
+    func testSleepDisconnectReleasesAndSuspendsAuthentication() {
+        final class Snapshots: @unchecked Sendable {
+            let lock = NSLock()
+            var values: [SessionSnapshot] = []
+            func append(_ value: SessionSnapshot) { lock.withLock { values.append(value) } }
+            func last() -> SessionSnapshot? { lock.withLock { values.last } }
+        }
+        let snapshots = Snapshots()
+        let input = MockInput()
+        let session = SessionController(token: "abc", input: input, onStateChange: { snapshots.append($0) })
+        let client = Client()
+        session.receive(client, message: .auth(token: "abc"))
+        waitForSession()
+        XCTAssertEqual(snapshots.last()?.connected, true)
+        session.disconnectCurrent()
+        XCTAssertEqual(snapshots.last()?.connected, false)
+        XCTAssertTrue(client.isClosed())
+        XCTAssertGreaterThanOrEqual(input.releaseCount(), 1)
+        let pending = Client()
+        session.receive(pending, message: .auth(token: "abc"))
+        waitForSession()
+        XCTAssertTrue(pending.isClosed())
+        XCTAssertEqual(snapshots.last()?.connected, false)
+        session.resume()
+        let resumed = Client()
+        session.receive(resumed, message: .auth(token: "abc"))
+        waitForSession()
+        XCTAssertEqual(snapshots.last()?.connected, true)
     }
 
     func testAccessibilityRevocationAndRestorationNotifyClient() {

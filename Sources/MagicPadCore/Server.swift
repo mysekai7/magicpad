@@ -1,6 +1,101 @@
 import Foundation
 import Network
 import AppKit
+import CoreGraphics
+import Darwin
+
+struct ServerPowerGate {
+    private(set) var isSleeping = false
+
+    mutating func handleWillSleep() -> Bool {
+        guard !isSleeping else { return false }
+        isSleeping = true
+        return true
+    }
+
+    mutating func handleDidWake(anyDisplayAwake: Bool) -> Bool {
+        guard anyDisplayAwake else { return false }
+        return handleScreensDidWake()
+    }
+
+    mutating func handleScreensDidWake() -> Bool {
+        guard isSleeping else { return false }
+        isSleeping = false
+        return true
+    }
+}
+
+enum DisplayPower {
+    static func anyDisplayAwake() -> Bool {
+        var count: UInt32 = 0
+        guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else { return false }
+        var displays = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        guard CGGetActiveDisplayList(count, &displays, &count) == .success, count > 0 else { return false }
+        return displays.prefix(Int(count)).contains { CGDisplayIsAsleep($0) == 0 }
+    }
+}
+
+final class USBLinkNudger {
+    private let interfaces: () -> [NetworkInterfaceInfo]
+    private let now: () -> TimeInterval
+    private let send: () -> Void
+    private var lastClientNudge: TimeInterval?
+
+    init(
+        interfaces: @escaping () -> [NetworkInterfaceInfo] = { NetworkInterfaces.discover(activeOnly: true) },
+        now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        send: @escaping () -> Void = USBLinkNudger.sendDatagram
+    ) {
+        self.interfaces = interfaces
+        self.now = now
+        self.send = send
+    }
+
+    func nudge() {
+        guard interfaces().contains(where: { $0.address.hasPrefix("192.168.15.") }) else { return }
+        send()
+    }
+
+    static func normalizeAddress(_ raw: String) -> String {
+        var host = raw.lowercased()
+        if let pct = host.firstIndex(of: "%") {
+            host = String(host[..<pct])
+        }
+        if host.hasPrefix("::ffff:") {
+            host = String(host.dropFirst("::ffff:".count))
+        }
+        return host
+    }
+
+    func clientAuthenticated(remoteAddress: String) {
+        let normalized = Self.normalizeAddress(remoteAddress)
+        guard !normalized.hasPrefix("192.168.15."),
+              interfaces().contains(where: { $0.address.hasPrefix("192.168.15.") }) else { return }
+        let current = now()
+        guard lastClientNudge.map({ current - $0 >= 30 }) ?? true else { return }
+        lastClientNudge = current
+        send()
+    }
+
+    private static func sendDatagram() {
+        let fd = socket(AF_INET, SOCK_DGRAM, 0)
+        guard fd >= 0 else { return }
+        defer { close(fd) }
+        let flags = fcntl(fd, F_GETFL)
+        guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 else { return }
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = in_port_t(8765).bigEndian
+        guard inet_pton(AF_INET, "192.168.15.244", &address.sin_addr) == 1 else { return }
+        var byte: UInt8 = 0
+        _ = withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                sendto(fd, &byte, 1, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+    }
+}
 
 public struct SessionSnapshot: Equatable, Sendable {
     public let connected: Bool
@@ -26,6 +121,7 @@ public final class SessionController: @unchecked Sendable {
     private weak var holder: Client?
     private var lastActivity = Date.distantPast
     private var accessibilityState = false
+    private var suspended = false
 
     public init(
         token: String,
@@ -48,6 +144,7 @@ public final class SessionController: @unchecked Sendable {
         queue.async {
             switch message {
             case .auth(let value):
+                guard !self.suspended else { client.close(); return }
                 guard TokenStore.constantTimeEquals(value, self.token) else {
                     client.send(.authError(reason: "invalid token"))
                     client.close()
@@ -121,6 +218,20 @@ public final class SessionController: @unchecked Sendable {
         }
     }
 
+    public func disconnectCurrent() {
+        queue.sync {
+            self.suspended = true
+            self.input.releaseAll()
+            self.holder?.close()
+            self.holder = nil
+            self.notifyStateLocked()
+        }
+    }
+
+    public func resume() {
+        queue.sync { self.suspended = false }
+    }
+
     public func stop() {
         queue.sync {
             self.input.releaseAll()
@@ -168,6 +279,12 @@ public final class MagicPadServer: @unchecked Sendable {
     private let telemetryPoller: TelemetryPoller?
     private let telemetrySinkBox: TelemetrySinkBox?
     private var watchdog: DispatchSourceTimer?
+    private var running = false
+    private var powerGate = ServerPowerGate()
+    private let nudger = USBLinkNudger()
+    private var wakeNudges: [DispatchWorkItem] = []
+    private var observers: [NSObjectProtocol] = []
+    private var connections: [UUID: NWConnection] = [:]
 
     public init(
         config: MagicPadConfig,
@@ -210,23 +327,92 @@ public final class MagicPadServer: @unchecked Sendable {
     }
 
     public func start() {
-        listener.start(queue: queue)
-        let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now() + 2, repeating: .seconds(2))
-        timer.setEventHandler { [weak self] in self?.sessions.heartbeat() }
-        watchdog = timer
-        timer.resume()
+        queue.sync {
+            guard !running else { return }
+            running = true
+            let center = NSWorkspace.shared.notificationCenter
+            observers = [
+                center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: nil) { [weak self] _ in self?.handleWillSleep() },
+                center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: nil) { [weak self] _ in self?.handleDidWake() },
+                center.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: nil) { [weak self] _ in self?.handleScreensDidWake() }
+            ]
+            listener.start(queue: queue)
+            let timer = DispatchSource.makeTimerSource(queue: queue)
+            timer.schedule(deadline: .now() + 2, repeating: .seconds(2))
+            timer.setEventHandler { [weak self] in self?.sessions.heartbeat() }
+            watchdog = timer
+            timer.resume()
+        }
     }
 
     public func stop() {
-        watchdog?.cancel()
-        watchdog = nil
-        listener.cancel()
-        sessions.stop()
-        telemetryPoller?.stop()
+        queue.sync {
+            guard running else { return }
+            running = false
+            for observer in observers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
+            observers.removeAll()
+            cancelWakeNudges()
+            watchdog?.cancel()
+            watchdog = nil
+            listener.cancel()
+            for connection in connections.values { connection.cancel() }
+            connections.removeAll()
+            sessions.stop()
+            telemetryPoller?.stop()
+        }
+    }
+
+    public func handleWillSleep() {
+        queue.async {
+            guard self.running else { return }
+            self.cancelWakeNudges()
+            guard self.powerGate.handleWillSleep() else { return }
+            self.sessions.disconnectCurrent()
+            for connection in self.connections.values { connection.cancel() }
+            self.connections.removeAll()
+        }
+    }
+
+    public func handleDidWake() {
+        queue.async {
+            guard self.running else { return }
+            if self.powerGate.handleDidWake(anyDisplayAwake: DisplayPower.anyDisplayAwake()) {
+                self.didResume()
+            }
+        }
+    }
+
+    public func handleScreensDidWake() {
+        queue.async {
+            guard self.running else { return }
+            if self.powerGate.handleScreensDidWake() { self.didResume() }
+        }
+    }
+
+    private func didResume() {
+        sessions.resume()
+        for delay in [0.5, 2.5] {
+            let work = DispatchWorkItem { [weak self] in self?.nudger.nudge() }
+            wakeNudges.append(work)
+            queue.asyncAfter(deadline: .now() + delay, execute: work)
+        }
+    }
+
+    private func cancelWakeNudges() {
+        wakeNudges.forEach { $0.cancel() }
+        wakeNudges.removeAll()
     }
 
     private func accept(_ connection: NWConnection) {
+        guard !powerGate.isSleeping else { connection.cancel(); return }
+        let id = UUID()
+        connections[id] = connection
+        connection.stateUpdateHandler = { [weak self] state in
+            switch state {
+            case .cancelled, .failed: self?.connections.removeValue(forKey: id)
+            default: break
+            }
+        }
         connection.start(queue: queue)
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + .seconds(5))
@@ -258,6 +444,7 @@ public final class MagicPadServer: @unchecked Sendable {
     }
 
     private func handleHTTP(_ connection: NWConnection, data: Data) {
+        guard !powerGate.isSleeping else { connection.cancel(); return }
         do {
             let request = try HTTPParser.parse(data)
             if request.path == "/ws" {
@@ -265,7 +452,11 @@ public final class MagicPadServer: @unchecked Sendable {
                 let hosts = Set(NetworkInterfaces.discover().map(\.address) + ["localhost", "127.0.0.1", localHostName])
                 let accept = try WebSocketUpgrade.accept(for: request, allowedHosts: hosts, expectedPort: port)
                 let response = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: \(accept)\r\n\r\n"
-                let session = SocketClient(connection: connection, sessions: sessions, queue: queue)
+                let session = SocketClient(connection: connection, sessions: sessions, queue: queue) { [weak self, weak connection] in
+                    guard let self, let connection, !self.powerGate.isSleeping,
+                          case .hostPort(let host, _) = connection.endpoint else { return }
+                    self.nudger.clientAuthenticated(remoteAddress: "\(host)")
+                }
                 connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in session.start() })
                 return
             }
@@ -290,16 +481,18 @@ private final class SocketClient: SessionController.Client, @unchecked Sendable 
     private let connection: NWConnection
     private let sessions: SessionController
     private let queue: DispatchQueue
+    private let onAuthenticated: () -> Void
     private var parser = WebSocketFrameParser()
     private var authenticated = false
     private var authTimer: DispatchSourceTimer?
     private var closed = false
     private var selfRetain: SocketClient?
 
-    init(connection: NWConnection, sessions: SessionController, queue: DispatchQueue) {
+    init(connection: NWConnection, sessions: SessionController, queue: DispatchQueue, onAuthenticated: @escaping () -> Void) {
         self.connection = connection
         self.sessions = sessions
         self.queue = queue
+        self.onAuthenticated = onAuthenticated
     }
 
     func start() {
@@ -320,6 +513,7 @@ private final class SocketClient: SessionController.Client, @unchecked Sendable 
         queue.async {
             guard !self.closed else { return }
             self.authenticated = true
+            self.onAuthenticated()
             self.authTimer?.cancel()
             self.authTimer = nil
         }
