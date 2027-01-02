@@ -271,3 +271,98 @@ func TestDisplaySetBatterySuppressesStandbyPercentageChurn(t *testing.T) {
 		t.Fatalf("expected redraw when charging changed to full")
 	}
 }
+
+func TestTelemetryAlertSignatureIncludesT3RunningAndWaitingTitle(t *testing.T) {
+	title := "build queue"
+	a := Telemetry{T3: &T3Metrics{Available: true, WaitingThreads: 1, RunningThreads: 0, WaitingTitle: &title}}
+	b := a
+	running := 2
+	b.T3 = &T3Metrics{Available: true, WaitingThreads: 1, RunningThreads: running, WaitingTitle: &title}
+	if telemetryAlertSignature(a) == telemetryAlertSignature(b) {
+		t.Fatal("running transition did not change alert signature")
+	}
+	other := "deploy queue"
+	c := a
+	c.T3 = &T3Metrics{Available: true, WaitingThreads: 1, WaitingTitle: &other}
+	if telemetryAlertSignature(a) == telemetryAlertSignature(c) {
+		t.Fatal("waiting title change did not change alert signature")
+	}
+	unavail := Telemetry{T3: &T3Metrics{Available: false, WaitingThreads: 5, FailedThreads: 2, WaitingTitle: &other}}
+	empty := Telemetry{}
+	if telemetryAlertSignature(unavail) != telemetryAlertSignature(empty) {
+		t.Fatal("unavailable T3 metrics should not alter alert signature")
+	}
+}
+
+func TestRenderPetAcrossRotationsNoOverlap(t *testing.T) {
+	now := time.Date(2027, 1, 2, 12, 34, 0, 0, time.UTC)
+	title := "LONGESTTITLE12345"
+	tel := &Telemetry{T3: &T3Metrics{Available: true, WaitingThreads: 2, WaitingTitle: &title}}
+	decodeGray := func(path string) [][]uint8 {
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		img, err := png.Decode(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := img.Bounds()
+		if b.Dx() != RawWidth || b.Dy() != RawHeight {
+			t.Fatalf("unexpected bounds=%v", b)
+		}
+		out := make([][]uint8, b.Dy())
+		for y := 0; y < b.Dy(); y++ {
+			out[y] = make([]uint8, b.Dx())
+			for x := 0; x < b.Dx(); x++ {
+				r, _, _, _ := img.At(x, y).RGBA()
+				out[y][x] = uint8(r >> 8)
+			}
+		}
+		return out
+	}
+	for _, rot := range []int{0, 90, 180, 270} {
+		dir := t.TempDir()
+		noPet := filepath.Join(dir, "nopet.png")
+		withPet := filepath.Join(dir, "pet.png")
+		if err := renderUIImageWithLinkBatteryOptions(noPet, rot, true, "USB", LightLow.Label(), tel, BatteryInfo{Known: true, Capacity: 88}, PowerActive, now, false, now.Add(-time.Hour), time.Time{}); err != nil {
+			t.Fatalf("nopet rotate=%d: %v", rot, err)
+		}
+		if err := renderUIImageWithLinkBatteryOptions(withPet, rot, true, "USB", LightLow.Label(), tel, BatteryInfo{Known: true, Capacity: 88}, PowerActive, now, true, now.Add(-time.Hour), time.Time{}); err != nil {
+			t.Fatalf("pet rotate=%d: %v", rot, err)
+		}
+		g1 := decodeGray(noPet)
+		g2 := decodeGray(withPet)
+		_, _, w, h := Transform(0, 0, rot)
+		footerY := h - 42
+		padCenterY := (64 + footerY) / 2
+		dh, telShift := 290, 80
+		if w < 1400 {
+			dh, telShift = 236, 60
+		}
+		clockY := padCenterY - dh/2 - 36 - telShift
+		petPixels := 0
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				px, py := InverseTransform(x, y, rot)
+				if g1[py][px] == g2[py][px] {
+					continue
+				}
+				if y <= 64 {
+					t.Fatalf("rotate=%d: pet overlapped header at logical (%d,%d)", rot, x, y)
+				}
+				if y >= clockY {
+					t.Fatalf("rotate=%d: pet overlapped clock/lower region at logical (%d,%d) clockY=%d", rot, x, y, clockY)
+				}
+				if x < 36 || x >= w-36 {
+					t.Fatalf("rotate=%d: pet clipped horizontal margin at logical (%d,%d) w=%d", rot, x, y, w)
+				}
+				petPixels++
+			}
+		}
+		if petPixels == 0 {
+			t.Fatalf("rotate=%d: expected visible pet pixels", rot)
+		}
+	}
+}

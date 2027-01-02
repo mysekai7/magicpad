@@ -31,6 +31,8 @@ func main() {
 	touchDev := flag.String("touch-dev", "", "")
 	keysDev := flag.String("keys-dev", "", "")
 	noDisplay := flag.Bool("no-display", false, "")
+	noPet := flag.Bool("no-pet", false, "")
+	noAlertPulse := flag.Bool("no-alert-pulse", false, "")
 	rightBtn := flag.String("right-btn", "right", "")
 	tzOffset := flag.Int("tz-offset", 8, "")
 	lightMode := flag.String("light", "low", "")
@@ -90,6 +92,7 @@ func main() {
 	go func() {
 		defer close(sysPowerDone)
 		for act := range sysPowerCh {
+			allowPulse := act.next == PowerActive || act.next == PowerWirelessIdle
 			switch act.next {
 			case PowerActive:
 				if !*noDisplay && act.previous == PowerLowBatterySleep {
@@ -97,11 +100,11 @@ func main() {
 					_ = exec.Command("lipc-set-prop", "com.lab126.pillow", "disableEnablePillow", "disable").Run()
 					_ = exec.Command("killall", "-STOP", "awesome").Run()
 				}
-				frontlight.SetStandbyOff(false)
+				frontlight.SetPowerPolicy(false, allowPulse)
 			case PowerWirelessIdle, PowerDisconnectedStandby:
-				frontlight.SetStandbyOff(true)
+				frontlight.SetPowerPolicy(true, allowPulse)
 			case PowerLowBatterySleep:
-				frontlight.SetStandbyOff(true)
+				frontlight.SetPowerPolicy(true, allowPulse)
 				if !*noDisplay {
 					_ = exec.Command("killall", "-CONT", "awesome").Run()
 					_ = exec.Command("lipc-set-prop", "com.lab126.pillow", "disableEnablePillow", "enable").Run()
@@ -123,6 +126,7 @@ func main() {
 	})
 	bat := powerReader.Read()
 	display := NewDisplay(!*noDisplay)
+	display.SetPetEnabled(!*noPet)
 	display.SetTZOffsetHours(*tzOffset)
 	display.SetThreeMode(*three)
 	display.SetLightMode(frontlight.Mode())
@@ -132,20 +136,26 @@ func main() {
 	if *debugStats {
 		stats = NewStatsTracker(io.Discard)
 	}
-	type linkEvent struct {
-		connected bool
-		label     string
-	}
 	linkCh := make(chan linkEvent, 8)
 	ws.SetLinkCallback(func(connected bool, label string) {
-		lifecycle.Link(connected, label)
-		display.LinkStatus(connected, label)
+		enqueueLinkEvent(linkCh, linkEvent{connected: connected, label: label})
+	})
+	telemetryCh := make(chan Telemetry, 8)
+	ws.SetTelemetryCallback(func(t Telemetry) {
 		select {
-		case linkCh <- linkEvent{connected: connected, label: label}:
+		case telemetryCh <- t:
 		default:
+			select {
+			case <-telemetryCh:
+			default:
+			}
+			select {
+			case telemetryCh <- t:
+			default:
+			}
 		}
 	})
-	ws.SetTelemetryCallback(display.SetTelemetry)
+	alertTracker := NewT3AlertTracker()
 	eng := NewGestureEngine(messageSender{ws})
 	eng.SetRotation(*rotate)
 	eng.SetScale(*scale)
@@ -259,6 +269,8 @@ func main() {
 	powerTicker := time.NewTicker(5 * time.Second)
 	defer powerTicker.Stop()
 	var lastInputAt = time.Now()
+	var lastTouchAt time.Time
+	var lastActivityNotify time.Time
 	connected := false
 	linkLabel := ""
 	disconnectedSince := time.Now()
@@ -300,18 +312,61 @@ func main() {
 		next := policy.Evaluate(now, bat, connected, linkLabel, lastInputAt, disconnectedSince)
 		applyPowerState(next)
 	}
+	applyLinkEvent := func(event linkEvent) {
+		connected = event.connected
+		linkLabel = event.label
+		lifecycle.Link(connected, linkLabel)
+		display.LinkStatus(connected, linkLabel)
+		if !connected {
+			alertTracker.Reset()
+			for {
+				select {
+				case <-telemetryCh:
+				default:
+					goto drainedTelemetry
+				}
+			}
+		}
+	drainedTelemetry:
+		if connected {
+			disconnectedSince = time.Time{}
+		} else if disconnectedSince.IsZero() {
+			disconnectedSince = time.Now()
+		}
+		evaluatePower(time.Now())
+	}
 	evaluatePower(time.Now())
 	for {
+		// Link transitions are control-plane events. Drain them before selecting
+		// telemetry so a disconnect cannot be followed by a stale redraw/pulse.
+		select {
+		case event := <-linkCh:
+			applyLinkEvent(event)
+			continue
+		default:
+		}
 		select {
 		case e := <-touchCh:
-			lastInputAt = time.Now()
+			now := time.Now()
+			previousInput, previousPower := lastInputAt, currentPowerState
+			lastInputAt, lastTouchAt = now, now
 			eng.ProcessEvent(e)
-			evaluatePower(lastInputAt)
+			evaluatePower(now)
+			if now.Sub(lastActivityNotify) >= 15*time.Second || lastActivityNotify.IsZero() || previousPower == PowerWirelessIdle || elapsedAtLeast(now, previousInput, 5*time.Minute) {
+				display.NoteActivity(lastTouchAt)
+				lastActivityNotify = now
+			}
 			syncGestureTimer()
 		case e := <-keysCh:
-			lastInputAt = time.Now()
+			now := time.Now()
+			previousInput, previousPower := lastInputAt, currentPowerState
+			lastInputAt, lastTouchAt = now, now
 			eng.ProcessKeyEvent(e)
-			evaluatePower(lastInputAt)
+			evaluatePower(now)
+			if now.Sub(lastActivityNotify) >= 15*time.Second || lastActivityNotify.IsZero() || previousPower == PowerWirelessIdle || elapsedAtLeast(now, previousInput, 5*time.Minute) {
+				display.NoteActivity(lastTouchAt)
+				lastActivityNotify = now
+			}
 			syncGestureTimer()
 		case <-gestureTimerCh:
 			eng.CheckTimers()
@@ -326,14 +381,25 @@ func main() {
 			display.RefreshClock(now)
 			clockTimer.Reset(nextMinuteDelay(now))
 		case event := <-linkCh:
-			connected = event.connected
-			linkLabel = event.label
-			if connected {
-				disconnectedSince = time.Time{}
-			} else if disconnectedSince.IsZero() {
-				disconnectedSince = time.Now()
+			applyLinkEvent(event)
+		case telemetry := <-telemetryCh:
+			select {
+			case event := <-linkCh:
+				applyLinkEvent(event)
+				if !event.connected {
+					continue
+				}
+			default:
 			}
-			evaluatePower(time.Now())
+			if !connected {
+				continue
+			}
+			display.SetTelemetry(telemetry)
+			if !*noAlertPulse && (currentPowerState == PowerActive || currentPowerState == PowerWirelessIdle) {
+				if kind := alertTracker.Observe(telemetry); kind != AlertPulseNone {
+					frontlight.PulseAlert(kind)
+				}
+			}
 		case <-powerTicker.C:
 			bat = powerReader.Read()
 			display.SetBattery(bat)
@@ -363,6 +429,26 @@ func main() {
 			stopReason = "gesture"
 			eng.send(Message{Type: "cancel"})
 			return
+		}
+	}
+}
+
+type linkEvent struct {
+	connected bool
+	label     string
+}
+
+func enqueueLinkEvent(ch chan linkEvent, event linkEvent) {
+	select {
+	case ch <- event:
+	default:
+		select {
+		case <-ch:
+		default:
+		}
+		select {
+		case ch <- event:
+		default:
 		}
 	}
 }

@@ -33,7 +33,7 @@ var glyphs = map[rune][7]uint8{
 	'3': {30, 1, 1, 14, 1, 1, 30}, '4': {2, 6, 10, 18, 31, 2, 2}, '5': {31, 16, 16, 30, 1, 1, 30},
 	'6': {14, 16, 16, 30, 17, 17, 14}, '7': {31, 1, 2, 4, 8, 8, 8}, '8': {14, 17, 17, 14, 17, 17, 14},
 	'9': {14, 17, 17, 15, 1, 1, 14},
-	'%': {25, 25, 2, 4, 8, 19, 19}, '[': {14, 8, 8, 8, 8, 8, 14}, ']': {14, 2, 2, 2, 2, 2, 14}, '$': {4, 15, 20, 14, 5, 30, 4}, '+': {0, 4, 4, 31, 4, 4, 0}, '_': {0, 0, 0, 0, 0, 0, 31}, ',': {0, 0, 0, 0, 0, 12, 8}, '|': {4, 4, 4, 4, 4, 4, 4}, '!': {4, 4, 4, 4, 4, 0, 4}, '~': {0, 0, 13, 18, 0, 0, 0}, '·': {0, 0, 12, 12, 0, 0, 0},
+	'%': {25, 25, 2, 4, 8, 19, 19}, '[': {14, 8, 8, 8, 8, 8, 14}, ']': {14, 2, 2, 2, 2, 2, 14}, '$': {4, 15, 20, 14, 5, 30, 4}, '+': {0, 4, 4, 31, 4, 4, 0}, '_': {0, 0, 0, 0, 0, 0, 31}, ',': {0, 0, 0, 0, 0, 12, 8}, '|': {4, 4, 4, 4, 4, 4, 4}, '!': {4, 4, 4, 4, 4, 0, 4}, '?': {14, 17, 1, 2, 4, 0, 4}, '~': {0, 0, 13, 18, 0, 0, 0}, '·': {0, 0, 12, 12, 0, 0, 0},
 }
 
 // Segment bitmasks: bit0=top(a), bit1=topRight(b), bit2=botRight(c),
@@ -81,6 +81,11 @@ type Display struct {
 	lastBatteryRender      time.Time
 	lastRenderedBatteryCap int
 	lastRenderedBatteryOK  bool
+	petEnabled             bool
+	startedAt              time.Time
+	lastTouchAt            time.Time
+	lastRenderedPetMood    PetMood
+	lastRenderedPetBubble  string
 }
 
 func NewDisplay(enabled bool) *Display {
@@ -90,6 +95,27 @@ func NewDisplay(enabled bool) *Display {
 		fbRotatePath: "/sys/class/graphics/fb0/rotate",
 		lightLabel:   LightLow.Label(),
 		loc:          time.FixedZone("LOCAL", 8*3600),
+		petEnabled:   true,
+	}
+}
+
+func (d *Display) SetPetEnabled(enabled bool) {
+	d.mu.Lock()
+	d.petEnabled = enabled
+	started := d.started
+	d.mu.Unlock()
+	if started {
+		d.enqueue(renderRequest{full: false, now: time.Now()})
+	}
+}
+
+func (d *Display) NoteActivity(now time.Time) {
+	d.mu.Lock()
+	d.lastTouchAt = now
+	wake := d.started && d.petEnabled && d.powerState == PowerActive && d.lastRenderedPetMood == PetMoodSleep
+	d.mu.Unlock()
+	if wake {
+		d.enqueue(renderRequest{full: false, now: now})
 	}
 }
 
@@ -254,6 +280,104 @@ func drawCentered(img *image.Gray, text string, boxX, boxW, y, scale, rotate int
 	drawText(img, text, boxX+(boxW-width)/2, y, scale, rotate, c)
 }
 
+func drawPet(img *image.Gray, pet PetState, width, clockY, rotate int) {
+	scale, textScale, tailScale, gap, bubbleGap := 7, 3, 3, 36, 22
+	padX, padY := 12, 10
+	if width >= 1400 {
+		scale, textScale, tailScale, gap, bubbleGap = 9, 4, 4, 38, 28
+		padX, padY = 16, 12
+	}
+	spriteW, spriteH := petSpriteWidth*scale, petSpriteHeight*scale
+	bubbleW, bubbleH := 0, 0
+	if pet.Bubble != "" {
+		runes := len([]rune(pet.Bubble))
+		textW := runes*6*textScale - textScale
+		if textW < 0 {
+			textW = 0
+		}
+		bubbleW = textW + padX*2
+		bubbleH = 7*textScale + padY*2
+	}
+	blockW := spriteW
+	if bubbleW > 0 {
+		blockW += bubbleGap + bubbleW
+	}
+	top := clockY - maxInt(spriteH, bubbleH) - gap
+	if top <= 64 {
+		top = 65
+	}
+	left := (width - blockW) / 2
+	if left < 36 {
+		left = 36
+	}
+	sprite := petSprites[pet.Frame%2][pet.Mood]
+	if len(sprite) == 0 {
+		sprite = petSprites[pet.Frame%2][PetMoodIdle]
+	}
+	for sy, row := range sprite {
+		for sx, ch := range row {
+			if sx >= petSpriteWidth {
+				break
+			}
+			var c uint8
+			switch ch {
+			case '#':
+				c = 24
+			case '+':
+				c = 115
+			case '-':
+				c = 185
+			default:
+				continue
+			}
+			for dy := 0; dy < scale; dy++ {
+				for dx := 0; dx < scale; dx++ {
+					drawOrientedPixel(img, left+sx*scale+dx, top+sy*scale+dy, rotate, c)
+				}
+			}
+		}
+	}
+	if bubbleW == 0 {
+		return
+	}
+	bx := left + spriteW + bubbleGap
+	by := top + (spriteH-bubbleH)/2
+	if by <= 64 {
+		by = 65
+	}
+	textColor := uint8(45)
+	tailColor := uint8(130)
+	if pet.Inverted {
+		textColor = 245
+		tailColor = 30
+		fillRoundedRect(img, bx, by, bubbleW, bubbleH, 10, rotate, 30)
+	} else {
+		fillRoundedRect(img, bx, by, bubbleW, bubbleH, 10, rotate, 130)
+		fillRoundedRect(img, bx+3, by+3, bubbleW-6, bubbleH-6, 7, rotate, 250)
+	}
+	// Clean scaled pixel pointer triangle facing the cat.
+	tailMidY := by + bubbleH/2
+	tailSteps := 3
+	for step := 0; step < tailSteps; step++ {
+		tx := bx - (step+1)*tailScale
+		halfH := (tailSteps - 1 - step) * tailScale
+		for y := tailMidY - halfH; y < tailMidY+halfH+tailScale; y++ {
+			for dx := 0; dx < tailScale; dx++ {
+				drawOrientedPixel(img, tx+dx, y, rotate, tailColor)
+			}
+		}
+	}
+	textW := len([]rune(pet.Bubble))*6*textScale - textScale
+	drawText(img, pet.Bubble, bx+(bubbleW-textW)/2, by+padY, textScale, rotate, textColor)
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
 // RenderUIImage renders using the current time (kept for compatibility).
 func RenderUIImage(path string, rotate int, connected bool) error {
 	return RenderUIImageAt(path, rotate, connected, time.Now())
@@ -270,6 +394,10 @@ func renderUIImageWithLink(path string, rotate int, connected bool, linkLabel st
 }
 
 func renderUIImageWithLinkBattery(path string, rotate int, connected bool, linkLabel string, lightLabel string, telemetry *Telemetry, battery BatteryInfo, powerState PowerState, now time.Time) error {
+	return renderUIImageWithLinkBatteryOptions(path, rotate, connected, linkLabel, lightLabel, telemetry, battery, powerState, now, true, now, time.Time{})
+}
+
+func renderUIImageWithLinkBatteryOptions(path string, rotate int, connected bool, linkLabel string, lightLabel string, telemetry *Telemetry, battery BatteryInfo, powerState PowerState, now time.Time, petEnabled bool, startedAt, lastTouchAt time.Time) error {
 	img := image.NewGray(image.Rect(0, 0, RawWidth, RawHeight))
 	for i := range img.Pix {
 		img.Pix[i] = 255
@@ -348,6 +476,10 @@ func renderUIImageWithLinkBattery(path string, rotate int, connected bool, linkL
 		} else {
 			clockY -= 60
 		}
+	}
+	if petEnabled {
+		pet := DerivePetState(connected, powerState, telemetry, battery, now, startedAt, lastTouchAt)
+		drawPet(img, pet, w, clockY, rotate)
 	}
 
 	hour := now.Hour()
@@ -506,6 +638,7 @@ func (d *Display) renderSync(full bool, now time.Time, telemetryRender bool) {
 	d.mu.Lock()
 	rotate, status, linkLabel, lightLabel, loc, telemetry := d.rotate, d.status, d.linkLabel, d.lightLabel, d.loc, d.telemetry
 	battery, powerState := d.battery, d.powerState
+	petEnabled, startedAt, lastTouchAt := d.petEnabled, d.startedAt, d.lastTouchAt
 	d.mu.Unlock()
 	if loc == nil {
 		loc = time.Local
@@ -513,7 +646,8 @@ func (d *Display) renderSync(full bool, now time.Time, telemetryRender bool) {
 	if powerState == PowerLowBatterySleep {
 		return
 	}
-	if err := renderUIImageWithLinkBattery(uiPNGPath, rotate, status, linkLabel, lightLabel, telemetry, battery, powerState, now.In(loc)); err != nil {
+	localNow := now.In(loc)
+	if err := renderUIImageWithLinkBatteryOptions(uiPNGPath, rotate, status, linkLabel, lightLabel, telemetry, battery, powerState, localNow, petEnabled, startedAt, lastTouchAt); err != nil {
 		return
 	}
 	args := []string{"-q"}
@@ -523,6 +657,11 @@ func (d *Display) renderSync(full bool, now time.Time, telemetryRender bool) {
 	args = append(args, "-g", "file="+uiPNGPath)
 	d.run(args...)
 	d.mu.Lock()
+	if petEnabled {
+		pet := DerivePetState(status, powerState, telemetry, battery, localNow, startedAt, lastTouchAt)
+		d.lastRenderedPetMood = pet.Mood
+		d.lastRenderedPetBubble = pet.Bubble
+	}
 	if telemetry != nil && telemetryRender {
 		d.lastTelemetryRender = now
 		d.lastAlertSignature = telemetryAlertSignature(*telemetry)
@@ -588,6 +727,7 @@ func (d *Display) Start(rotate int) {
 	d.rotate = rotate
 	d.status = false
 	d.stopped = false
+	d.startedAt = time.Now()
 	d.normalizeFBRotation()
 	if d.enabled && !d.started {
 		d.reqCh = make(chan renderRequest, 1)
@@ -681,15 +821,21 @@ func (d *Display) SetTelemetry(t Telemetry) {
 }
 
 func telemetryAlertSignature(t Telemetry) string {
-	var waiting, failed int
+	var waiting, failed, running int
+	var runningActive bool
+	var waitingTitle string
 	var quotas []string
-	if t.T3 != nil {
-		waiting, failed = t.T3.WaitingThreads, t.T3.FailedThreads
+	if t.T3 != nil && t.T3.Available {
+		waiting, failed, running = t.T3.WaitingThreads, t.T3.FailedThreads, t.T3.RunningThreads
+		runningActive = running > 0
+		if t.T3.WaitingTitle != nil {
+			waitingTitle = sanitizePetTitle(*t.T3.WaitingTitle, 12)
+		}
 		for _, q := range t.T3.Quotas {
 			quotas = append(quotas, fmt.Sprintf("%s:%t", q.Label, q.RemainingPercent <= 15))
 		}
 	}
-	return fmt.Sprintf("%t:%t:%t:%d:%d:%s", t.System.MemPercent >= 85, t.System.SwapUsedGB >= 4, t.System.DiskPercent >= 90 || t.System.DiskFreeGB < 20, waiting, failed, strings.Join(quotas, ","))
+	return fmt.Sprintf("%t:%t:%t:%d:%t:%d:%d:%s:%s", t.System.MemPercent >= 85, t.System.SwapUsedGB >= 4, t.System.DiskPercent >= 90 || t.System.DiskFreeGB < 20, waiting, runningActive, running, failed, waitingTitle, strings.Join(quotas, ","))
 }
 
 func telemetryEqual(a, b Telemetry) bool {
