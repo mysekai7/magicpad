@@ -96,6 +96,18 @@ The Kindle client retains the `--three` flag and `SetThreeMode` API as harmless 
 - Keep the plaintext WebSocket on a trusted USB or private network link; do not expose the port publicly.
 - Never modify macOS TCC databases programmatically. Ask the user to grant Accessibility permission in System Settings.
 
+## Health Diagnostics
+
+Use the read-only doctor to inspect live Mac and Kindle health or analyze an archived lifecycle log:
+
+```bash
+./scripts/magicpad-doctor.py
+./scripts/magicpad-doctor.py --log-file /tmp/magicpad.log
+./scripts/magicpad-doctor.py --json --quiet-ok
+```
+
+`--json` is suitable for scheduled monitoring, while `--quiet-ok` keeps healthy scheduled runs silent.
+
 ## Development and Testing
 
 ```bash

@@ -127,6 +127,18 @@ MagicPad is verified on Oasis 2 (`1264×1680`, `cyttsp5_mt`, `gpio-keys`). For a
 | Kindle UI remains paused | Abnormal termination left `awesome` or Pillow paused | Restore them over an authorized SSH session using the Kindle's normal recovery commands |
 | Auth error after token rotation | Kindle has the previous token | Re-run deploy; never print the token |
 
+## Self-Diagnostic Doctor
+
+Run the read-only doctor against the live Mac and Kindle, or inspect an archived log without live probes:
+
+```bash
+./scripts/magicpad-doctor.py
+./scripts/magicpad-doctor.py --log-file /tmp/magicpad.log
+./scripts/magicpad-doctor.py --json --quiet-ok
+```
+
+`--json` emits a structured report for scheduled checks. `--quiet-ok` suppresses output when the report is healthy. The doctor never reads `~/.config/magicpad/token` and redacts personal LAN addresses (keeping only `192.168.15.*` USBNetwork and loopback).
+
 ## Verification Gates
 
 ```bash
