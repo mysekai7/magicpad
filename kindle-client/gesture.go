@@ -98,6 +98,8 @@ type GestureEngine struct {
 	stats                                           *StatsTracker
 	onExit                                          func()
 	onLightTap                                      func()
+	onTouchStart                                    func(x, y int)
+	touchStartNotified                              bool
 }
 
 func NewGestureEngine(s Sender) *GestureEngine {
@@ -141,9 +143,10 @@ func (g *GestureEngine) SetClock(c Clock) {
 		g.now = c
 	}
 }
-func (g *GestureEngine) SetExitCallback(f func())        { g.onExit = f }
-func (g *GestureEngine) SetLightTapCallback(f func())    { g.onLightTap = f }
-func (g *GestureEngine) SetStatsTracker(s *StatsTracker) { g.stats = s }
+func (g *GestureEngine) SetExitCallback(f func())               { g.onExit = f }
+func (g *GestureEngine) SetLightTapCallback(f func())           { g.onLightTap = f }
+func (g *GestureEngine) SetTouchStartCallback(f func(x, y int)) { g.onTouchStart = f }
+func (g *GestureEngine) SetStatsTracker(s *StatsTracker)        { g.stats = s }
 func (g *GestureEngine) Reset() {
 	g.slots = map[int]TouchPoint{}
 	g.start = nil
@@ -171,6 +174,7 @@ func (g *GestureEngine) Reset() {
 	g.secondTapOfLock = false
 	g.armedDragLock = false
 	g.dragLockProbeUntil = time.Time{}
+	g.touchStartNotified = false
 	g.releaseDragLock()
 }
 
@@ -416,6 +420,17 @@ func (g *GestureEngine) frame() {
 		g.stats.RecordFrame(now)
 	}
 	current := g.orientedPoints(g.slots)
+	if !g.active && n > 0 {
+		g.touchStartNotified = false
+	}
+	if n == 0 {
+		g.touchStartNotified = false
+	}
+	if n > 0 && !g.touchStartNotified && len(current) > 0 && g.onTouchStart != nil {
+		cx, cy := centroid(current)
+		g.touchStartNotified = true
+		g.onTouchStart(int(math.Round(cx)), int(math.Round(cy)))
+	}
 
 	startedThisFrame := false
 	if !g.active && n > 0 {

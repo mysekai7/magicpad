@@ -165,6 +165,12 @@ func main() {
 	eng.SetPinchMode(*pinchMode)
 	eng.SetRightButtonMode(*rightBtn)
 	eng.SetStatsTracker(stats)
+	var lastTouchX int
+	var hasTouchX bool
+	eng.SetTouchStartCallback(func(x, y int) {
+		lastTouchX = x
+		hasTouchX = true
+	})
 
 	touchCh := make(chan InputEvent)
 	keysCh := make(chan InputEvent)
@@ -352,8 +358,8 @@ func main() {
 			lastInputAt, lastTouchAt = now, now
 			eng.ProcessEvent(e)
 			evaluatePower(now)
-			if now.Sub(lastActivityNotify) >= 15*time.Second || lastActivityNotify.IsZero() || previousPower == PowerWirelessIdle || elapsedAtLeast(now, previousInput, 5*time.Minute) {
-				display.NoteActivity(lastTouchAt)
+			if currentPowerState == PowerActive && (now.Sub(lastActivityNotify) >= 3*time.Second || lastActivityNotify.IsZero() || previousPower == PowerWirelessIdle || elapsedAtLeast(now, previousInput, 5*time.Minute)) {
+				display.NoteTouchAt(lastTouchAt, lastTouchX, hasTouchX)
 				lastActivityNotify = now
 			}
 			syncGestureTimer()
@@ -363,7 +369,7 @@ func main() {
 			lastInputAt, lastTouchAt = now, now
 			eng.ProcessKeyEvent(e)
 			evaluatePower(now)
-			if now.Sub(lastActivityNotify) >= 15*time.Second || lastActivityNotify.IsZero() || previousPower == PowerWirelessIdle || elapsedAtLeast(now, previousInput, 5*time.Minute) {
+			if currentPowerState == PowerActive && (now.Sub(lastActivityNotify) >= 3*time.Second || lastActivityNotify.IsZero() || previousPower == PowerWirelessIdle || elapsedAtLeast(now, previousInput, 5*time.Minute)) {
 				display.NoteActivity(lastTouchAt)
 				lastActivityNotify = now
 			}
