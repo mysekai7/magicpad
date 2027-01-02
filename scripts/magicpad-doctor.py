@@ -23,7 +23,7 @@ from typing import Any, Iterable
 EVENT_NAMES = {"move", "click_l", "click_r", "click_m", "scroll", "pinch", "swipe", "drag", "shortcut"}
 DIAG_NAMES = {
     "spike_drop", "syn_drop", "shield_break", "drag_lock", "drag_lock_to",
-    "rclick_rebase", "pre2f_drop", "scroll_rejoin", "untap_1f", "untap_2f", "untap_3f",
+    "rclick_rebase", "pre2f_drop", "scroll_rejoin", "hold_select", "untap_1f", "untap_2f", "untap_3f",
 }
 
 

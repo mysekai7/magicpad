@@ -16,19 +16,36 @@ public struct WindowDragTarget: @unchecked Sendable {
     }
 }
 
+public enum ScrollTarget: @unchecked Sendable {
+    case scroll
+    case textSelect
+    case windowDrag(WindowDragTarget)
+}
+
 public protocol TitlebarDetecting: Sendable {
     func isOverDraggableTitlebar(at point: CGPoint) -> Bool
     func draggableWindowTarget(at point: CGPoint) -> WindowDragTarget?
+    func resolveScrollTarget(at point: CGPoint, hold: Bool, allowWindowDrag: Bool) -> ScrollTarget
 }
 
 public extension TitlebarDetecting {
     func draggableWindowTarget(at point: CGPoint) -> WindowDragTarget? {
         isOverDraggableTitlebar(at: point) ? WindowDragTarget() : nil
     }
+
+    func resolveScrollTarget(at point: CGPoint, hold: Bool, allowWindowDrag: Bool) -> ScrollTarget {
+        guard allowWindowDrag, let target = draggableWindowTarget(at: point) else { return .scroll }
+        return .windowDrag(target)
+    }
 }
 
 public protocol CursorDetecting: Sendable {
     func isDraggableSystemCursor() -> Bool
+    func isTextSelectionCursor() -> Bool
+}
+
+public extension CursorDetecting {
+    func isTextSelectionCursor() -> Bool { false }
 }
 
 public final class SystemCursorDetector: CursorDetecting, @unchecked Sendable {
@@ -41,6 +58,7 @@ public final class SystemCursorDetector: CursorDetecting, @unchecked Sendable {
 
     private let lock = NSLock()
     private var cachedSignatures: [Bucket: Set<Data>]?
+    private var cachedTextSignatures: [Bucket: Set<Data>]?
 
     public init() {}
 
@@ -51,12 +69,25 @@ public final class SystemCursorDetector: CursorDetecting, @unchecked Sendable {
         return matches(cursor)
     }
 
+    public func isTextSelectionCursor() -> Bool {
+        guard let cursor = NSCursor.currentSystem else { return false }
+        return matchesTextCursor(cursor)
+    }
+
     public func matches(_ cursor: NSCursor) -> Bool {
         let signatures = loadSignatures()
         let bucket = Self.bucket(for: cursor)
         guard let expectedHashes = signatures[bucket], !expectedHashes.isEmpty else { return false }
-        guard let digest = Self.digest(for: cursor) else { return false }
-        return expectedHashes.contains(digest)
+        let cursorDigests = Self.digests(for: cursor)
+        return !cursorDigests.isDisjoint(with: expectedHashes)
+    }
+
+    public func matchesTextCursor(_ cursor: NSCursor) -> Bool {
+        let signatures = loadTextSignatures()
+        let bucket = Self.bucket(for: cursor)
+        guard let expectedHashes = signatures[bucket], !expectedHashes.isEmpty else { return false }
+        let cursorDigests = Self.digests(for: cursor)
+        return !cursorDigests.isDisjoint(with: expectedHashes)
     }
 
     private func loadSignatures() -> [Bucket: Set<Data>] {
@@ -89,10 +120,25 @@ public final class SystemCursorDetector: CursorDetecting, @unchecked Sendable {
 
         var map = [Bucket: Set<Data>]()
         for cursor in cursors {
-            guard let digest = Self.digest(for: cursor) else { continue }
-            map[Self.bucket(for: cursor), default: []].insert(digest)
+            let cursorDigests = Self.digests(for: cursor)
+            guard !cursorDigests.isEmpty else { continue }
+            map[Self.bucket(for: cursor), default: []].formUnion(cursorDigests)
         }
-        cachedSignatures = map
+        if !map.isEmpty { cachedSignatures = map }
+        return map
+    }
+
+    private func loadTextSignatures() -> [Bucket: Set<Data>] {
+        lock.lock()
+        defer { lock.unlock() }
+        if let cachedTextSignatures { return cachedTextSignatures }
+        var map = [Bucket: Set<Data>]()
+        for cursor in [NSCursor.iBeam, NSCursor.iBeamCursorForVerticalLayout] {
+            let cursorDigests = Self.digests(for: cursor)
+            guard !cursorDigests.isEmpty else { continue }
+            map[Self.bucket(for: cursor), default: []].formUnion(cursorDigests)
+        }
+        if !map.isEmpty { cachedTextSignatures = map }
         return map
     }
 
@@ -105,9 +151,37 @@ public final class SystemCursorDetector: CursorDetecting, @unchecked Sendable {
         )
     }
 
-    private static func digest(for cursor: NSCursor) -> Data? {
-        guard let tiff = cursor.image.tiffRepresentation else { return nil }
-        return Data(SHA256.hash(data: tiff))
+    private static func digests(for cursor: NSCursor) -> Set<Data> {
+        var result = Set<Data>()
+        if let tiff = cursor.image.tiffRepresentation {
+            result.insert(Data(SHA256.hash(data: tiff)))
+        }
+        for rep in cursor.image.representations {
+            guard let bitmap = rep as? NSBitmapImageRep,
+                  let cgImage = bitmap.cgImage else { continue }
+            let width = cgImage.width
+            let height = cgImage.height
+            guard width > 0, height > 0 else { continue }
+            var pixels = Data(count: width * height * 4)
+            let rendered = pixels.withUnsafeMutableBytes { raw -> Bool in
+                guard let base = raw.baseAddress,
+                      let ctx = CGContext(
+                          data: base,
+                          width: width,
+                          height: height,
+                          bitsPerComponent: 8,
+                          bytesPerRow: width * 4,
+                          space: CGColorSpaceCreateDeviceRGB(),
+                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                      ) else { return false }
+                ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+                return true
+            }
+            if rendered {
+                result.insert(Data(SHA256.hash(data: pixels)))
+            }
+        }
+        return result
     }
 }
 
@@ -121,6 +195,20 @@ public enum TitlebarDetector {
         "AXTextField", "AXSearchField", "AXComboBox", "AXTextArea", "AXMenu",
         "AXMenuItem", "AXMenuBar", "AXMenuBarItem", "AXScrollBar", "AXSlider"
     ]
+
+    public static func isSelectableTextTarget(
+        hitRole: String?,
+        ancestorRoles: [String],
+        isEnabled: Bool?,
+        hasSelectableTextRange: Bool
+    ) -> Bool {
+        guard isEnabled != false else { return false }
+        let textRoles: Set<String> = ["AXTextField", "AXSearchField", "AXTextArea"]
+        if textRoles.contains(hitRole ?? "") || ancestorRoles.contains(where: textRoles.contains) {
+            return true
+        }
+        return hitRole == "AXStaticText" && hasSelectableTextRange
+    }
 
     public static func isFullScreenFrame(_ windowFrame: CGRect, displayBounds: [CGRect]) -> Bool {
         displayBounds.contains(where: { display in
@@ -200,18 +288,63 @@ public final class AXTitlebarDetector: TitlebarDetecting, @unchecked Sendable {
         draggableWindowTarget(at: point) != nil
     }
 
+    public func resolveScrollTarget(at point: CGPoint, hold: Bool, allowWindowDrag: Bool) -> ScrollTarget {
+        if hold && cursorDetector.isTextSelectionCursor() {
+            return .textSelect
+        }
+        if hold && allowWindowDrag && cursorDetector.isDraggableSystemCursor() {
+            return .windowDrag(WindowDragTarget(axWindow: nil, origin: .zero, pid: nil))
+        }
+        if hold {
+            let info = lookup(at: point, stopOnTextTarget: true, includeWindowGeometry: allowWindowDrag)
+            if TitlebarDetector.isSelectableTextTarget(
+                hitRole: info.hitRole,
+                ancestorRoles: info.ancestorRoles,
+                isEnabled: info.isEnabled,
+                hasSelectableTextRange: info.hasSelectableTextRange
+            ) { return .textSelect }
+            guard allowWindowDrag else { return .scroll }
+            guard let target = windowDragTarget(from: info, point: point) else { return .scroll }
+            return .windowDrag(target)
+        } else if !allowWindowDrag {
+            return .scroll
+        }
+        guard let target = draggableWindowTarget(at: point) else { return .scroll }
+        return .windowDrag(target)
+    }
+
     public func draggableWindowTarget(at point: CGPoint) -> WindowDragTarget? {
-        // 1. System resize/splitter/grab cursor (openHand, closedHand, resize*, frameResize):
-        // always route to native left-mouse drag so edges, splitters, and draggable items work directly.
+        // System resize/splitter/grab cursors always route to native left-mouse drag.
         if cursorDetector.isDraggableSystemCursor() {
             return WindowDragTarget(axWindow: nil, origin: .zero, pid: nil)
         }
+        return windowDragTarget(from: lookup(at: point, stopOnTextTarget: false, includeWindowGeometry: true), point: point)
+    }
 
-        // 2. CGWindowList is fast and still identifies Electron/Chromium windows
-        // even when their accessibility tree does not expose AXWindow consistently.
-        let cgWindow = frontmostWindow(near: point, margin: 6)
+    private struct AXHitInfo {
+        let cgWindow: (pid: pid_t, frame: CGRect)?
+        let cgWindowFrame: CGRect?
+        let hitRole: String?
+        let hitSubrole: String?
+        let ancestorRoles: [String]
+        let axWindow: AXUIElement?
+        let axWindowFrame: CGRect?
+        let windowSubrole: String?
+        let isFullScreen: Bool
+        let isEnabled: Bool?
+        let hasSelectableTextRange: Bool
+        let displays: [CGRect]
+    }
+
+    private func remainingTimeout(until deadline: CFAbsoluteTime) -> Float? {
+        let remaining = deadline - CFAbsoluteTimeGetCurrent()
+        guard remaining > 0.002 else { return nil }
+        return Float(min(remaining, Double(messagingTimeout)))
+    }
+
+    private func lookup(at point: CGPoint, stopOnTextTarget: Bool, includeWindowGeometry: Bool) -> AXHitInfo {
+        let cgWindow = includeWindowGeometry ? frontmostWindow(near: point, margin: 6) : nil
         let cgWindowFrame = cgWindow?.frame
-
         var hitRole: String?
         var hitSubrole: String?
         var ancestorRoles = [String]()
@@ -219,91 +352,116 @@ public final class AXTitlebarDetector: TitlebarDetecting, @unchecked Sendable {
         var axWindowFrame: CGRect?
         var windowSubrole: String?
         var isFullScreen = false
-
+        var isEnabled: Bool?
+        var hasSelectableTextRange = false
         let deadline = CFAbsoluteTimeGetCurrent() + Double(messagingTimeout)
         AXUIElementSetMessagingTimeout(systemWide, messagingTimeout)
         var hitElement: AXUIElement?
         if AXUIElementCopyElementAtPosition(systemWide, Float(point.x), Float(point.y), &hitElement) == .success,
            let hitElement,
-           CFAbsoluteTimeGetCurrent() < deadline {
-            AXUIElementSetMessagingTimeout(hitElement, messagingTimeout)
+           let t0 = remainingTimeout(until: deadline) {
+            AXUIElementSetMessagingTimeout(hitElement, t0)
             hitRole = attribute(hitElement, kAXRoleAttribute as CFString) as? String
-            hitSubrole = attribute(hitElement, kAXSubroleAttribute as CFString) as? String
-
+            if let t = remainingTimeout(until: deadline) {
+                AXUIElementSetMessagingTimeout(hitElement, t)
+                hitSubrole = attribute(hitElement, kAXSubroleAttribute as CFString) as? String
+            }
+            if stopOnTextTarget, let t = remainingTimeout(until: deadline) {
+                AXUIElementSetMessagingTimeout(hitElement, t)
+                isEnabled = (attribute(hitElement, kAXEnabledAttribute as CFString) as? NSNumber)?.boolValue
+            }
+            if stopOnTextTarget, hitRole == "AXStaticText", let t = remainingTimeout(until: deadline) {
+                AXUIElementSetMessagingTimeout(hitElement, t)
+                hasSelectableTextRange = attribute(hitElement, kAXSelectedTextRangeAttribute as CFString) != nil
+            }
+            if stopOnTextTarget && TitlebarDetector.isSelectableTextTarget(
+                hitRole: hitRole,
+                ancestorRoles: ancestorRoles,
+                isEnabled: isEnabled,
+                hasSelectableTextRange: hasSelectableTextRange
+            ) {
+                return AXHitInfo(cgWindow: cgWindow, cgWindowFrame: cgWindowFrame, hitRole: hitRole, hitSubrole: hitSubrole, ancestorRoles: ancestorRoles, axWindow: nil, axWindowFrame: nil, windowSubrole: nil, isFullScreen: false, isEnabled: isEnabled, hasSelectableTextRange: hasSelectableTextRange, displays: [])
+            }
             var current: AXUIElement? = hitElement
             for _ in 0..<16 {
-                guard let node = current, CFAbsoluteTimeGetCurrent() < deadline else { break }
-                AXUIElementSetMessagingTimeout(node, messagingTimeout)
+                guard let node = current, let t = remainingTimeout(until: deadline) else { break }
+                AXUIElementSetMessagingTimeout(node, t)
                 if let role = attribute(node, kAXRoleAttribute as CFString) as? String {
                     ancestorRoles.append(role)
+                    if stopOnTextTarget && ["AXTextField", "AXSearchField", "AXTextArea"].contains(role) {
+                        if let tEn = remainingTimeout(until: deadline) {
+                            AXUIElementSetMessagingTimeout(node, tEn)
+                            if (attribute(node, kAXEnabledAttribute as CFString) as? NSNumber)?.boolValue == false {
+                                isEnabled = false
+                            }
+                        }
+                        if TitlebarDetector.isSelectableTextTarget(
+                            hitRole: hitRole,
+                            ancestorRoles: ancestorRoles,
+                            isEnabled: isEnabled,
+                            hasSelectableTextRange: hasSelectableTextRange
+                        ) {
+                            return AXHitInfo(cgWindow: cgWindow, cgWindowFrame: cgWindowFrame, hitRole: hitRole, hitSubrole: hitSubrole, ancestorRoles: ancestorRoles, axWindow: nil, axWindowFrame: nil, windowSubrole: nil, isFullScreen: false, isEnabled: isEnabled, hasSelectableTextRange: hasSelectableTextRange, displays: [])
+                        }
+                    }
                     if role == kAXWindowRole as String {
                         axWindow = node
                         break
                     }
                 }
-                if axWindow == nil, CFAbsoluteTimeGetCurrent() < deadline {
+                if includeWindowGeometry && axWindow == nil, let tWin = remainingTimeout(until: deadline) {
+                    AXUIElementSetMessagingTimeout(node, tWin)
                     axWindow = axElement(attribute(node, kAXWindowAttribute as CFString))
                 }
-                if CFAbsoluteTimeGetCurrent() >= deadline { break }
+                guard let tPar = remainingTimeout(until: deadline) else { break }
+                AXUIElementSetMessagingTimeout(node, tPar)
                 current = axElement(attribute(node, kAXParentAttribute as CFString))
             }
-            if axWindow == nil, CFAbsoluteTimeGetCurrent() < deadline {
+            if includeWindowGeometry && axWindow == nil, let tHitWin = remainingTimeout(until: deadline) {
+                AXUIElementSetMessagingTimeout(hitElement, tHitWin)
                 axWindow = axElement(attribute(hitElement, kAXWindowAttribute as CFString))
             }
         }
-
-        if let axWindow, CFAbsoluteTimeGetCurrent() < deadline {
-            AXUIElementSetMessagingTimeout(axWindow, messagingTimeout)
+        if includeWindowGeometry, let axWindow, let tWin = remainingTimeout(until: deadline) {
+            AXUIElementSetMessagingTimeout(axWindow, tWin)
             let position = cgPoint(attribute(axWindow, kAXPositionAttribute as CFString))
-            let size = cgSize(attribute(axWindow, kAXSizeAttribute as CFString))
+            let size = remainingTimeout(until: deadline).flatMap { t in
+                AXUIElementSetMessagingTimeout(axWindow, t)
+                return cgSize(attribute(axWindow, kAXSizeAttribute as CFString))
+            }
             axWindowFrame = position.flatMap { origin in size.map { CGRect(origin: origin, size: $0) } }
-            windowSubrole = attribute(axWindow, kAXSubroleAttribute as CFString) as? String
-            isFullScreen = (attribute(axWindow, "AXFullScreen" as CFString) as? NSNumber)?.boolValue ?? false
+            if let tSub = remainingTimeout(until: deadline) {
+                AXUIElementSetMessagingTimeout(axWindow, tSub)
+                windowSubrole = attribute(axWindow, kAXSubroleAttribute as CFString) as? String
+            }
+            if let tFS = remainingTimeout(until: deadline) {
+                AXUIElementSetMessagingTimeout(axWindow, tFS)
+                isFullScreen = (attribute(axWindow, "AXFullScreen" as CFString) as? NSNumber)?.boolValue ?? false
+            }
         }
+        return AXHitInfo(cgWindow: cgWindow, cgWindowFrame: cgWindowFrame, hitRole: hitRole, hitSubrole: hitSubrole, ancestorRoles: ancestorRoles, axWindow: axWindow, axWindowFrame: axWindowFrame, windowSubrole: windowSubrole, isFullScreen: isFullScreen, isEnabled: isEnabled, hasSelectableTextRange: hasSelectableTextRange, displays: includeWindowGeometry ? activeDisplayBounds() : [])
+    }
 
-        let resolvedFrame = axWindowFrame ?? cgWindowFrame
-        let resolvedSubrole = windowSubrole ?? (hitRole == "AXDesktop" ? "AXDesktop" : nil)
-        let displays = activeDisplayBounds()
-
-        // 3. Geometric window border/corner fallback (±6pt) for Electron/Qt apps using custom resize cursors.
-        if TitlebarDetector.isOnResizeBorder(
-            point: point,
-            windowFrame: resolvedFrame,
-            windowSubrole: resolvedSubrole,
-            hitRole: hitRole,
-            ancestorRoles: ancestorRoles,
-            isFullScreen: isFullScreen,
-            displayBounds: displays
-        ) {
-            return WindowDragTarget(axWindow: nil, origin: .zero, pid: cgWindow?.pid)
+    private func windowDragTarget(from info: AXHitInfo, point: CGPoint) -> WindowDragTarget? {
+        let resolvedFrame = info.axWindowFrame ?? info.cgWindowFrame
+        let resolvedSubrole = info.windowSubrole ?? (info.hitRole == "AXDesktop" ? "AXDesktop" : nil)
+        if TitlebarDetector.isOnResizeBorder(point: point, windowFrame: resolvedFrame, windowSubrole: resolvedSubrole, hitRole: info.hitRole, ancestorRoles: info.ancestorRoles, isFullScreen: info.isFullScreen, displayBounds: info.displays) {
+            return WindowDragTarget(axWindow: nil, origin: .zero, pid: info.cgWindow?.pid)
         }
-
-        // 4. Window titlebar / toolbar move.
-        guard TitlebarDetector.shouldDragWindow(
-            point: point,
-            hitRole: hitRole,
-            hitSubrole: hitSubrole,
-            ancestorRoles: ancestorRoles,
-            windowFrame: resolvedFrame,
-            windowSubrole: resolvedSubrole,
-            isFullScreen: isFullScreen,
-            displayBounds: displays
-        ) else {
+        guard TitlebarDetector.shouldDragWindow(point: point, hitRole: info.hitRole, hitSubrole: info.hitSubrole, ancestorRoles: info.ancestorRoles, windowFrame: resolvedFrame, windowSubrole: resolvedSubrole, isFullScreen: info.isFullScreen, displayBounds: info.displays) else {
             return nil
         }
-
-        // Resolve the AppKit NSWindow AX handle for smooth direct window moves.
-        let targetWindow = axWindow ?? cgWindow.flatMap { findAXWindow(pid: $0.pid, matching: $0.frame) }
+        let targetWindow = info.axWindow ?? info.cgWindow.flatMap { findAXWindow(pid: $0.pid, matching: $0.frame) }
         if let targetWindow {
             AXUIElementSetMessagingTimeout(targetWindow, 0.03)
             var settable = DarwinBoolean(false)
             if AXUIElementIsAttributeSettable(targetWindow, kAXPositionAttribute as CFString, &settable) == .success,
                settable.boolValue,
                let origin = cgPoint(attribute(targetWindow, kAXPositionAttribute as CFString)) ?? resolvedFrame?.origin {
-                return WindowDragTarget(axWindow: targetWindow, origin: origin, pid: cgWindow?.pid)
+                return WindowDragTarget(axWindow: targetWindow, origin: origin, pid: info.cgWindow?.pid)
             }
         }
-        return WindowDragTarget(axWindow: nil, origin: resolvedFrame?.origin ?? .zero, pid: cgWindow?.pid)
+        return WindowDragTarget(axWindow: nil, origin: resolvedFrame?.origin ?? .zero, pid: info.cgWindow?.pid)
     }
 
     private func findAXWindow(pid: pid_t, matching targetFrame: CGRect) -> AXUIElement? {

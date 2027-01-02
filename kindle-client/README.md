@@ -98,7 +98,7 @@ The Kindle client continuously reads its local battery/USB sysfs status and appl
 | `--three` | `swipe` | Backward-compatible no-op retained for existing launch scripts |
 | `--pinch` | `apps` | Multi-finger grab/spread mode: `apps` (Grab → Apps, Spread → Show Desktop) or `zoom` (`⌘+`/`⌘-`) |
 | `--right-btn` | `right` | Secondary physical button: `right` or `missionControl` |
-| `--drag-lock` | `false` (enabled in `start.sh`) | macOS-style double-tap Drag Lock: 2 quick taps + slide locks clean `clickState=1` drag at `0.65x` precision speed; tap once to release without deselecting (disable via `DRAG_LOCK=0` in `config`) |
+| `--drag-lock` | `false` (opt-in via `DRAG_LOCK=1` in `config`) | Legacy macOS-style double-tap Drag Lock: 2 quick taps + slide locks clean `clickState=1` drag at `0.65x` precision speed; tap once to release without deselecting (superseded by 2-finger hold + drag over I-beam cursors) |
 | `--double-tap-drag` | `false` | Legacy immediate tap-and-a-half drag (superseded by `--drag-lock`) |
 | `--tz-offset` | `8` | Clock UTC offset in hours (e.g. `8` for UTC+8, `0` for UTC, `-5` for EST) |
 | `--light` | `low` | Initial frontlight preset (`off`, `low`, `mid`, `auto`; auto-sensing disabled unless `auto`; persisted on tap) |

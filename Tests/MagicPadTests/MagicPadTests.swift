@@ -101,6 +101,17 @@ final class ProtocolTests: XCTestCase {
             XCTAssertEqual(error as? ProtocolError, .invalidMessage("clickState"))
         }
     }
+
+    func testScrollStartHoldDecodingRequiresBoolean() throws {
+        XCTAssertEqual(try ProtocolCodec.decode(json(["v": 1, "type": "scrollStart"])), .scrollStart(hold: false))
+        XCTAssertEqual(try ProtocolCodec.decode(json(["v": 1, "type": "scrollStart", "hold": true])), .scrollStart(hold: true))
+        XCTAssertEqual(try ProtocolCodec.decode(json(["v": 1, "type": "scrollStart", "hold": false])), .scrollStart(hold: false))
+        for value: Any in [1, "true"] {
+            XCTAssertThrowsError(try ProtocolCodec.decode(json(["v": 1, "type": "scrollStart", "hold": value]))) { error in
+                XCTAssertEqual(error as? ProtocolError, .invalidMessage("hold"))
+            }
+        }
+    }
 }
 
 final class WebSocketFramingTests: XCTestCase {
@@ -299,6 +310,15 @@ final class TitlebarDetectorTests: XCTestCase {
         XCTAssertFalse(detector.matches(.iBeam))
         XCTAssertFalse(detector.matches(.pointingHand))
     }
+
+    func testSelectableTextTargetHelper() {
+        XCTAssertTrue(TitlebarDetector.isSelectableTextTarget(hitRole: "AXTextField", ancestorRoles: [], isEnabled: true, hasSelectableTextRange: false))
+        XCTAssertTrue(TitlebarDetector.isSelectableTextTarget(hitRole: "AXSearchField", ancestorRoles: [], isEnabled: nil, hasSelectableTextRange: false))
+        XCTAssertTrue(TitlebarDetector.isSelectableTextTarget(hitRole: nil, ancestorRoles: ["AXTextArea"], isEnabled: true, hasSelectableTextRange: false))
+        XCTAssertFalse(TitlebarDetector.isSelectableTextTarget(hitRole: "AXTextField", ancestorRoles: [], isEnabled: false, hasSelectableTextRange: false))
+        XCTAssertTrue(TitlebarDetector.isSelectableTextTarget(hitRole: "AXStaticText", ancestorRoles: [], isEnabled: true, hasSelectableTextRange: true))
+        XCTAssertFalse(TitlebarDetector.isSelectableTextTarget(hitRole: "AXStaticText", ancestorRoles: [], isEnabled: true, hasSelectableTextRange: false))
+    }
 }
 
 final class ScrollGestureRouterTests: XCTestCase {
@@ -421,6 +441,22 @@ final class ScrollGestureRouterTests: XCTestCase {
         XCTAssertEqual(router.scrollEnd(vx: 150, vy: 0), .endScroll(vx: 150, vy: 0))
     }
 
+    func testTextSelectionBypassesContinuationAndHasNoAxisLock() {
+        var router = ScrollGestureRouter()
+        let start = Date(timeIntervalSince1970: 100)
+        XCTAssertEqual(router.scrollStart(now: start, activeDrag: false, isOverTitlebar: false), .startScroll)
+        XCTAssertEqual(router.scrollEnd(now: start.addingTimeInterval(0.1), vx: 0, vy: 0), .endScroll(vx: 0, vy: 0))
+        XCTAssertEqual(router.scrollStart(now: start.addingTimeInterval(0.2), activeDrag: false, isOverTitlebar: false, isTextSelect: true), .startTextSelect)
+        guard case let .textSelectMove(dx, dy, dt) = router.scrollMove(now: start.addingTimeInterval(0.22), dx: 4, dy: 8) else {
+            return XCTFail("expected text selection move")
+        }
+        XCTAssertEqual(dx, 4)
+        XCTAssertEqual(dy, 8)
+        XCTAssertEqual(dt, 0.02, accuracy: 0.0001)
+        XCTAssertEqual(router.scrollEnd(now: start.addingTimeInterval(0.24), vx: 0, vy: 0), .endTextSelect)
+        XCTAssertEqual(router.state, .inactive)
+    }
+
     func testScrollContinuationForcesScrollingOverTitlebarUntilActivityOrTimeout() {
         var router = ScrollGestureRouter()
         let start = Date(timeIntervalSince1970: 100)
@@ -484,6 +520,96 @@ final class ScrollGestureRouterTests: XCTestCase {
         engine.releaseAll()
         let probesAfterContinuation = detector.lock.withLock { detector.probeCount }
         XCTAssertEqual(probesAfterContinuation, probesBeforeContinuation)
+    }
+
+    @MainActor
+    func testAXTitlebarDetectorDispatchesTextSelectionCursorAndRespectsAllowWindowDrag() {
+        struct StubCursor: CursorDetecting {
+            let drag: Bool
+            let text: Bool
+            func isDraggableSystemCursor() -> Bool { drag }
+            func isTextSelectionCursor() -> Bool { text }
+        }
+        let textDetector = AXTitlebarDetector(cursorDetector: StubCursor(drag: false, text: true))
+        if case .textSelect = textDetector.resolveScrollTarget(at: CGPoint(x: 100, y: 100), hold: true, allowWindowDrag: false) {
+            // Expected dynamic dispatch through CursorDetecting protocol requirement.
+        } else {
+            XCTFail("Expected .textSelect via CursorDetecting dynamic dispatch")
+        }
+
+        let dragCursorDetector = AXTitlebarDetector(cursorDetector: StubCursor(drag: true, text: false))
+        if case .windowDrag = dragCursorDetector.resolveScrollTarget(at: CGPoint(x: 100, y: 100), hold: true, allowWindowDrag: false) {
+            XCTFail("Expected allowWindowDrag=false to block draggable system cursor even when hold=true")
+        }
+
+        _ = NSApplication.shared
+        let systemDetector = SystemCursorDetector()
+        XCTAssertTrue(systemDetector.matchesTextCursor(.iBeam))
+        XCTAssertTrue(systemDetector.matchesTextCursor(.iBeamCursorForVerticalLayout))
+        XCTAssertFalse(systemDetector.matchesTextCursor(.arrow))
+        XCTAssertFalse(systemDetector.matchesTextCursor(.openHand))
+        // Simulate WindowServer's single-rep NSCursor.currentSystem bitmap for Retina I-beam.
+        if let singleRep = NSCursor.iBeam.image.representations.first(where: { $0.pixelsWide == 46 }) ?? NSCursor.iBeam.image.representations.first {
+            let singleImage = NSImage(size: NSCursor.iBeam.image.size)
+            singleImage.addRepresentation(singleRep)
+            let singleCursor = NSCursor(image: singleImage, hotSpot: NSCursor.iBeam.hotSpot)
+            XCTAssertTrue(systemDetector.matchesTextCursor(singleCursor))
+        }
+    }
+
+    func testInputEngineTextSelectionEmitsLeftDragLifecycleAndReleaseAllCleanup() {
+        struct AlwaysTextTarget: TitlebarDetecting {
+            func isOverDraggableTitlebar(at point: CGPoint) -> Bool { false }
+            func resolveScrollTarget(at point: CGPoint, hold: Bool, allowWindowDrag: Bool) -> ScrollTarget {
+                hold ? .textSelect : .scroll
+            }
+        }
+        final class EventRecorder: @unchecked Sendable {
+            let lock = NSLock()
+            var events = [(type: CGEventType, clickState: Int64)]()
+            func record(_ event: CGEvent) {
+                lock.withLock {
+                    events.append((event.type, event.getIntegerValueField(.mouseEventClickState)))
+                }
+            }
+            func snapshot() -> [(type: CGEventType, clickState: Int64)] {
+                lock.withLock { events }
+            }
+            func clear() {
+                lock.withLock { events.removeAll() }
+            }
+        }
+
+        let recorder = EventRecorder()
+        let clockLock = NSLock()
+        var currentTime = Date(timeIntervalSince1970: 700)
+        let engine = CGInputEngine(
+            titlebarDetector: AlwaysTextTarget(),
+            now: { clockLock.withLock { currentTime } },
+            cursorLocation: { CGPoint(x: 300, y: 300) },
+            eventPoster: { recorder.record($0) }
+        )
+
+        // Normal lifecycle: hold start -> drag move -> scrollEnd posts leftDown(1), leftDragged, leftUp(1).
+        engine.scrollStart(hold: true)
+        clockLock.withLock { currentTime = currentTime.addingTimeInterval(0.02) }
+        engine.scrollMove(dx: 12, dy: 0)
+        clockLock.withLock { currentTime = currentTime.addingTimeInterval(0.02) }
+        engine.scrollEnd(vx: 200, vy: 0)
+        engine.releaseAll() // flushes queue cleanly without double-up
+        let normalEvents = recorder.snapshot()
+        XCTAssertEqual(normalEvents.map(\.type), [.leftMouseDown, .leftMouseDragged, .leftMouseUp])
+        XCTAssertEqual(normalEvents.first?.clickState, 1)
+        XCTAssertEqual(normalEvents.last?.clickState, 1)
+
+        // Forced cleanup: hold start -> releaseAll (cancel/disconnect) must still emit leftMouseUp(1).
+        recorder.clear()
+        clockLock.withLock { currentTime = currentTime.addingTimeInterval(0.1) }
+        engine.scrollStart(hold: true)
+        engine.releaseAll()
+        let cancelledEvents = recorder.snapshot()
+        XCTAssertEqual(cancelledEvents.map(\.type), [.leftMouseDown, .leftMouseUp])
+        XCTAssertEqual(cancelledEvents.last?.clickState, 1)
     }
 }
 

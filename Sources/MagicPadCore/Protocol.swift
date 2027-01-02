@@ -3,7 +3,7 @@ import Foundation
 public enum ClientMessage: Equatable, Sendable {
     case auth(token: String), ping(ts: Double), move(dx: Double, dy: Double, dt: Double)
     case click(button: MouseButton, count: Int), dragStart(button: MouseButton?, clickState: Int?), dragMove(dx: Double, dy: Double, dt: Double), dragEnd
-    case scrollStart, scrollMove(dx: Double, dy: Double), scrollEnd(vx: Double, vy: Double)
+    case scrollStart(hold: Bool), scrollMove(dx: Double, dy: Double), scrollEnd(vx: Double, vy: Double)
     case pinch(direction: PinchDirection), gesture(GestureName), text(String), key(name: String, modifiers: [KeyModifier])
     case settings(sensitivity: Double?, naturalScroll: Bool?, scrollSpeed: Double?), cancel
 }
@@ -110,7 +110,17 @@ public enum ProtocolCodec {
             }
             return .dragStart(button: dragButton, clickState: clickState)
         case "dragEnd": return .dragEnd
-        case "scrollStart": return .scrollStart
+        case "scrollStart":
+            let hold: Bool
+            if let raw = object["hold"] {
+                guard let number = raw as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else {
+                    throw ProtocolError.invalidMessage("hold")
+                }
+                hold = number.boolValue
+            } else {
+                hold = false
+            }
+            return .scrollStart(hold: hold)
         case "scrollMove": return .scrollMove(dx: clamp(try finite("dx"), -2000, 2000), dy: clamp(try finite("dy"), -2000, 2000))
         case "scrollEnd": return .scrollEnd(vx: clamp(try finite("vx"), -15000, 15000), vy: clamp(try finite("vy"), -15000, 15000))
         case "pinch": guard let d = PinchDirection(rawValue: try string("direction")) else { throw ProtocolError.invalidMessage("direction") }; return .pinch(direction: d)

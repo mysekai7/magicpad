@@ -107,10 +107,11 @@ The 2-finger slide is routed at the macOS server boundary:
 
 - If the cursor is over a draggable titlebar/header, the server starts a left-button window drag and applies pointer physics at the Kindle's compensated speed.
 - Else it sends normal continuous scrolling with axis lock and inertial momentum.
+- Holding two fingers for at least 200ms before sliding while the macOS cursor is an I-beam starts left-button text selection. A stationary two-finger tap remains a right click.
 - Detection uses the frontmost layer-0 `CGWindowListCopyWindowInfo` frame first, then an 80ms Accessibility enrichment walk of up to 16 parents. Native AppKit titlebars/toolbars and Chromium/Electron/T3 Code top chrome are supported.
-- Full-screen/display-sized windows, desktop elements, traffic-light buttons, and text/search/combo/text-area/menu/scrollbar/slider controls are rejected.
+- Full-screen/display-sized windows, desktop elements, traffic-light buttons, and text/search/combo/text-area/menu/scrollbar/slider controls are rejected for window dragging. Hold selection may target editable text or selectable static text.
 
-3-finger swipe/drag protocol and routing are removed. 3-finger tap remains middle click; multi-finger grab/spread remain Apps/Show Desktop. The legacy `--three` flag remains a no-op for script compatibility.
+3-finger swipe/drag protocol and routing are removed. 3-finger tap remains middle click; multi-finger grab/spread remain Apps/Show Desktop. The legacy `--three` flag remains a no-op for script compatibility. Legacy drag-lock is opt-in with `DRAG_LOCK=1` or `--drag-lock`.
 
 ## Adapting Other Kindle Models
 

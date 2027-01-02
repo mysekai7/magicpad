@@ -9,6 +9,7 @@ type Message struct {
 	Type            string
 	DX, DY, DT      float64
 	VX, VY          float64
+	Hold            bool
 	Button          string
 	Count           int
 	ClickState      int
@@ -91,6 +92,9 @@ type GestureEngine struct {
 	pendingMoves                                    []pendingMove
 	pendingMoveUntil                                time.Time
 	postScrollPending                               bool
+	twoFingerStarted                                time.Time
+	twoFingerHoldEligible                           bool
+	scrollHold                                      bool
 	stats                                           *StatsTracker
 	onExit                                          func()
 	onLightTap                                      func()
@@ -161,10 +165,27 @@ func (g *GestureEngine) Reset() {
 	g.pendingMoves = nil
 	g.pendingMoveUntil = time.Time{}
 	g.postScrollPending = false
+	g.twoFingerStarted = time.Time{}
+	g.twoFingerHoldEligible = false
+	g.scrollHold = false
 	g.secondTapOfLock = false
 	g.armedDragLock = false
 	g.dragLockProbeUntil = time.Time{}
 	g.releaseDragLock()
+}
+
+func (g *GestureEngine) clearTwoFingerHoldCandidate() {
+	g.twoFingerStarted = time.Time{}
+	g.twoFingerHoldEligible = false
+}
+
+func (g *GestureEngine) startTwoFingerHoldCandidate(now time.Time) {
+	if g.physLeftDown || g.dragLocked || g.ignored || g.cooldown {
+		g.clearTwoFingerHoldCandidate()
+		return
+	}
+	g.twoFingerStarted = now
+	g.twoFingerHoldEligible = true
 }
 
 func (g *GestureEngine) flushArmedDragLock() {
@@ -418,6 +439,8 @@ func (g *GestureEngine) frame() {
 		g.pendingMoves = nil
 		g.pendingMoveUntil = time.Time{}
 		g.postScrollPending = false
+		g.clearTwoFingerHoldCandidate()
+		g.scrollHold = false
 		g.resetOneFingerState()
 		if n == 1 {
 			for _, p := range current {
@@ -442,6 +465,9 @@ func (g *GestureEngine) frame() {
 					g.ignored = true
 				}
 			}
+		}
+		if n == 2 {
+			g.startTwoFingerHoldCandidate(now)
 		}
 
 		g.secondTapOfLock = false
@@ -522,6 +548,9 @@ func (g *GestureEngine) frame() {
 			g.secondTapOfLock = false
 			g.scrollSamples = nil
 			g.resetOneFingerState()
+			if n == 2 {
+				g.startTwoFingerHoldCandidate(now)
+			}
 		} else if !g.cooldown && (g.mode == "" || (g.mode == "move" && now.Sub(g.started) <= 120*time.Millisecond && g.moved < 35 && g.oneFingerSpeed < 800)) {
 			dropPendingMoves()
 			if g.mode == "move" && n == 2 && g.stats != nil {
@@ -547,6 +576,9 @@ func (g *GestureEngine) frame() {
 			g.secondTapOfLock = false
 			g.scrollSamples = nil
 			g.resetOneFingerState()
+			if n == 2 {
+				g.startTwoFingerHoldCandidate(now)
+			}
 		} else if !g.cooldown && g.mode == "move" && n == 2 {
 			dropPendingMoves()
 			// A late second finger joins an already committed cursor move. Rebase
@@ -568,7 +600,14 @@ func (g *GestureEngine) frame() {
 			g.secondTapOfLock = false
 			g.scrollSamples = nil
 			g.resetOneFingerState()
+			g.startTwoFingerHoldCandidate(now)
 		}
+	}
+	if g.active && g.mode != "scroll" && n != 2 {
+		g.clearTwoFingerHoldCandidate()
+	}
+	if g.active && (g.physLeftDown || g.dragLocked || g.ignored || g.cooldown) {
+		g.clearTwoFingerHoldCandidate()
 	}
 	if g.active && n != 1 {
 		g.resetOneFingerState()
@@ -773,12 +812,14 @@ func (g *GestureEngine) update(now time.Time, current map[int]TouchPoint) {
 				spreadDelta := spreadRadius(current) - g.initialSpread
 				if spreadDelta < -35 && math.Abs(spreadDelta)*2 > 1.3*travel {
 					g.mode = "pinch"
+					g.clearTwoFingerHoldCandidate()
 					g.send(Message{Type: "gesture", Name: "launchpad"})
 					g.cooldown = true
 					return
 				}
 				if spreadDelta > 40 && math.Abs(spreadDelta)*2 > 1.3*travel {
 					g.mode = "pinch"
+					g.clearTwoFingerHoldCandidate()
 					g.send(Message{Type: "gesture", Name: "showDesktop"})
 					g.cooldown = true
 					return
@@ -787,9 +828,19 @@ func (g *GestureEngine) update(now time.Time, current map[int]TouchPoint) {
 				d := pairDist(current)
 				if math.Abs(d-g.initialDist) > 50 && math.Abs(d-g.initialDist) > 1.3*travel {
 					g.mode = "pinch"
+					g.clearTwoFingerHoldCandidate()
 				}
 			}
 			if g.mode == "" && travel > 12 {
+				elapsed2F := now.Sub(g.twoFingerStarted)
+				isHold := g.twoFingerHoldEligible && !g.twoFingerStarted.IsZero() && elapsed2F >= 200*time.Millisecond
+				g.scrollHold = isHold
+				if isHold {
+					g.suppressRightClick = true
+					if g.stats != nil {
+						g.stats.RecordCounter("hold_select")
+					}
+				}
 				g.mode = "scroll"
 				pcx, pcy := centroid(g.prev)
 				prevT := g.prevFrameAt
@@ -797,7 +848,7 @@ func (g *GestureEngine) update(now time.Time, current map[int]TouchPoint) {
 					prevT = now.Add(-16 * time.Millisecond)
 				}
 				g.scrollSamples = []scrollSample{{x: pcx, y: pcy, t: prevT}}
-				g.send(Message{Type: "scrollStart"})
+				g.send(Message{Type: "scrollStart", Hold: isHold})
 			}
 		}
 		if g.mode == "scroll" {
@@ -886,7 +937,9 @@ func (g *GestureEngine) finish(now time.Time) {
 		vx, vy := g.velocity(now)
 		ss := g.scale * 0.65
 		g.send(Message{Type: "scrollEnd", VX: vx * ss, VY: vy * ss})
-		g.lastScrollEnd = now
+		if !g.scrollHold {
+			g.lastScrollEnd = now
+		}
 	}
 	if g.mode == "move" && len(g.pendingMoves) > 0 {
 		if g.postScrollPending {
@@ -984,6 +1037,8 @@ func (g *GestureEngine) resetAfterAllUp() {
 	g.pendingMoves = nil
 	g.pendingMoveUntil = time.Time{}
 	g.postScrollPending = false
+	g.clearTwoFingerHoldCandidate()
+	g.scrollHold = false
 	g.resetOneFingerState()
 	g.dragLockProbeUntil = time.Time{}
 }

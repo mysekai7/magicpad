@@ -11,7 +11,7 @@ Turn a jailbroken **Kindle Oasis 2 (9th Gen)** into a low-latency macOS Magic Tr
 - USBNetwork-first connectivity with optional Wi-Fi failover configured by the Kindle deployment script.
 - Kindle power management uses four states: active, wireless idle, disconnected standby, and low-battery sleep. Wireless idle reduces frontlight and telemetry wakeups; low-battery sleep lets Kindle screensaver safely take over and resumes with a clean redraw when power returns.
 - Pointer acceleration, multi-display clamping, continuous inertial scrolling, keyboard shortcuts, physical-button drag, and telemetry.
-- Smart **2-finger slide**: moves windows when over a titlebar/header, resizes/drags when over a window edge/corner or macOS resize/splitter/grab cursor (`↔`, `↕`, `⤢`, `✋`), and performs normal inertial scrolling elsewhere.
+- Smart **2-finger slide**: moves windows when over a titlebar/header, resizes/drags when over a window edge/corner or macOS resize/splitter/grab cursor (`↔`, `↕`, `⤢`, `✋`), performs normal inertial scrolling elsewhere, and starts I-beam text selection after a 200ms two-finger hold followed by movement.
 - 3-finger tap remains middle click. Multi-finger grab/spread remain Apps/Show Desktop gestures.
 
 ## Architecture
@@ -63,8 +63,9 @@ Use `ROTATE`, `WIFI_IP`, `MAC_IP`, `PORT`, and `TOKEN_FILE` environment variable
 | Input | Action |
 | :--- | :--- |
 | **1-finger move / tap** | Move cursor / left click, including native double/triple click tracking |
-| **Double-tap + slide** | Optional drag-lock selection gesture |
+| **Double-tap + slide** | Optional legacy drag-lock selection gesture. Enable it with `DRAG_LOCK=1` or `--drag-lock` |
 | **2-finger slide** | Smart routing: over a resize/splitter/grab cursor or window edge/corner → resize/drag directly; over a window titlebar/header → move window; elsewhere → inertial scrolling with axis lock |
+| **2-finger hold (≥200ms) + drag** | Over an I-beam / selectable text target → left-button text selection; elsewhere → falls back to normal scrolling/titlebar drag |
 | **2-finger tap** | Right click |
 | **3-finger tap** | Middle click |
 | **Multi-finger grab** | Open macOS Apps / Launchpad |

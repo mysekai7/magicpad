@@ -332,6 +332,10 @@ func (c *WSClient) Send(m Message) error {
 	case "scrollMove":
 		obj["dx"] = m.DX
 		obj["dy"] = m.DY
+	case "scrollStart":
+		if m.Hold {
+			obj["hold"] = true
+		}
 	case "scrollEnd":
 		obj["vx"] = m.VX
 		obj["vy"] = m.VY

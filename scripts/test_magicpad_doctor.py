@@ -20,7 +20,7 @@ NEW_STATS = (
     "frames=120 hz=49.0 dt_avg_ms=20.4 dt_max_ms=42.0 "
     "events=move:100,click_l:15,click_r:2,click_m:0,scroll:4,pinch:0,swipe:0,drag:0,shortcut:0 "
     "untapped=20 taps=20 tap_avg_ms=100.0 tap_max_ms=330.0 travel_avg_px=4.0 travel_max_px=17.6 "
-    "diag=spike_drop:1,syn_drop:2,shield_break:0,drag_lock:0,drag_lock_to:1,rclick_rebase:0,pre2f_drop:0,scroll_rejoin:0,untap_1f:5,untap_2f:11,untap_3f:0"
+    "diag=spike_drop:1,syn_drop:2,shield_break:0,drag_lock:0,drag_lock_to:1,rclick_rebase:0,pre2f_drop:0,scroll_rejoin:0,hold_select:3,untap_1f:5,untap_2f:11,untap_3f:0"
 )
 OLD_STATS = (
     "frames=100 hz=60.0 dt_avg_ms=16.6 dt_max_ms=30.0 scroll_h:3 "
@@ -41,6 +41,7 @@ class DoctorTests(unittest.TestCase):
         self.assertEqual(sessions[1].latest_stats.events["click_l"], 20)
         self.assertEqual(sessions[2].rotate, 0)
         self.assertEqual(sessions[2].latest_stats.diag["untap_2f"], 11)
+        self.assertEqual(sessions[2].latest_stats.diag["hold_select"], 3)
 
     def test_darkwake_flap_positive_and_touch_negative(self):
         def log(frames):
