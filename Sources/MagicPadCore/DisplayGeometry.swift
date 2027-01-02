@@ -13,6 +13,7 @@ public struct PointerPhysics: Sendable {
     public private(set) var remX = 0.0, remY = 0.0
     private var smoothedSpeed = 0.0
     private var hasSpeed = false
+    private var lastEventAt: Date?
     public init() {}
     public mutating func apply(dx: Double, dy: Double, dt: Double, sensitivity: Double = 1.3) -> CGPoint {
         let safeDT = max(dt, 0.001)
@@ -30,5 +31,12 @@ public struct PointerPhysics: Sendable {
         remX += dx * gain; remY += dy * gain
         let out = CGPoint(x: remX.rounded(.towardZero), y: remY.rounded(.towardZero)); remX -= out.x; remY -= out.y; return out
     }
-    public mutating func reset() { remX = 0; remY = 0; smoothedSpeed = 0; hasSpeed = false }
+    public mutating func resetIfStale(now: Date, threshold: TimeInterval = 0.08) {
+        if let lastEventAt, (now < lastEventAt || now.timeIntervalSince(lastEventAt) > threshold) {
+            smoothedSpeed = 0
+            hasSpeed = false
+        }
+        lastEventAt = now
+    }
+    public mutating func reset() { remX = 0; remY = 0; smoothedSpeed = 0; hasSpeed = false; lastEventAt = nil }
 }

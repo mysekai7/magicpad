@@ -454,6 +454,60 @@ final class DisplayGeometryTests: XCTestCase {
         physics.reset()
         XCTAssertEqual(physics.apply(dx: 0, dy: 0, dt: 1).x, 0)
     }
+
+    func testPointerPhysicsResetsStaleSpeedAcrossStrokes() {
+        var physics = PointerPhysics()
+        let start = Date(timeIntervalSince1970: 100)
+
+        physics.resetIfStale(now: start)
+        _ = physics.apply(dx: 220, dy: 0, dt: 0.1)
+
+        physics.resetIfStale(now: start.addingTimeInterval(0.1))
+        let slow = physics.apply(dx: 10, dy: 0, dt: 0.1, sensitivity: 1.3)
+
+        XCTAssertEqual(slow.x, 9, accuracy: 1)
+        XCTAssertLessThan(physics.remX, 1)
+    }
+
+    func testPointerPhysicsResetsOnWallClockRollback() {
+        var physics = PointerPhysics()
+        let start = Date(timeIntervalSince1970: 200)
+
+        physics.resetIfStale(now: start)
+        _ = physics.apply(dx: 220, dy: 0, dt: 0.1)
+
+        physics.resetIfStale(now: start.addingTimeInterval(-0.01))
+        let slow = physics.apply(dx: 10, dy: 0, dt: 0.1, sensitivity: 1.3)
+
+        XCTAssertEqual(slow.x, 9, accuracy: 1)
+    }
+
+    func testPointerPhysicsPreservesRapidFrameContinuity() {
+        var physics = PointerPhysics()
+        let start = Date(timeIntervalSince1970: 300)
+
+        physics.resetIfStale(now: start)
+        _ = physics.apply(dx: 220, dy: 0, dt: 0.1)
+        physics.resetIfStale(now: start.addingTimeInterval(0.04))
+        let continued = physics.apply(dx: 10, dy: 0, dt: 0.1, sensitivity: 1.3)
+
+        XCTAssertGreaterThan(continued.x, 20)
+    }
+
+    func testPointerPhysicsPreservesSubpixelRemainderAcrossStaleGap() {
+        var physics = PointerPhysics()
+        let start = Date(timeIntervalSince1970: 400)
+
+        physics.resetIfStale(now: start)
+        let first = physics.apply(dx: 0.6, dy: 0, dt: 0.1, sensitivity: 1.3)
+        XCTAssertEqual(first.x, 0)
+        XCTAssertGreaterThan(physics.remX, 0.5)
+
+        // An 81ms pause clears stale speed but preserves accumulated subpixel remainder.
+        physics.resetIfStale(now: start.addingTimeInterval(0.081))
+        let second = physics.apply(dx: 0.6, dy: 0, dt: 0.081, sensitivity: 1.3)
+        XCTAssertEqual(second.x, 1)
+    }
 }
 
 final class PowerAndUSBTests: XCTestCase {

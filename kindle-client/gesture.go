@@ -45,7 +45,6 @@ type GestureEngine struct {
 	currentSlot                                     int
 	active                                          bool
 	started                                         time.Time
-	lastMoveAt                                      time.Time
 	start                                           map[int]TouchPoint
 	prev                                            map[int]TouchPoint
 	initialCentroidX, initialCentroidY, initialDist float64
@@ -79,7 +78,6 @@ type GestureEngine struct {
 	exitFired                                       bool
 	cooldown                                        bool
 	scrollSamples                                   []scrollSample
-	oneFingerFilter                                 OneEuroFilter
 	oneFingerSlot                                   int
 	oneFingerSpeed                                  float64
 	oneFingerLastAt                                 time.Time
@@ -185,34 +183,28 @@ func (g *GestureEngine) send(m Message) {
 }
 
 func (g *GestureEngine) resetOneFingerState() {
-	g.oneFingerFilter.Reset()
 	g.oneFingerSlot = -1
 	g.oneFingerSpeed = 0
 	g.oneFingerLastAt = time.Time{}
 }
 
 func (g *GestureEngine) seedOneFinger(p TouchPoint, now time.Time) {
-	g.oneFingerFilter.Reset()
-	g.oneFingerFilter.Seed(float64(p.X), float64(p.Y), now)
 	g.oneFingerSlot = p.Slot
 	g.oneFingerSpeed = 0
 	g.oneFingerLastAt = now
 }
 
-func (g *GestureEngine) updateOneFingerFilter(p, previous TouchPoint, now time.Time) (float64, float64) {
-	if !g.oneFingerFilter.seeded || g.oneFingerSlot != p.Slot {
+func (g *GestureEngine) updateOneFinger(p, previous TouchPoint, now time.Time) (float64, float64) {
+	if g.oneFingerSlot != p.Slot {
 		g.seedOneFinger(p, now)
-		return 0, 0
+		return float64(p.X - previous.X), float64(p.Y - previous.Y)
 	}
 	rawDX := float64(p.X - previous.X)
 	rawDY := float64(p.Y - previous.Y)
 	dt := now.Sub(g.oneFingerLastAt)
-	if dt <= 0 {
-		return 0, 0
-	}
-	if dt > 80*time.Millisecond {
-		// Stationary pause > 80ms: reseed cleanly without lag catch-up while
-		// preserving the user's actual first post-pause raw increment.
+	if dt <= 0 || dt > 80*time.Millisecond {
+		// A slot switch or long pause starts a fresh speed estimate while
+		// preserving the current raw incremental movement.
 		g.seedOneFinger(p, now)
 		return rawDX, rawDY
 	}
@@ -230,7 +222,7 @@ func (g *GestureEngine) updateOneFingerFilter(p, previous TouchPoint, now time.T
 		}
 	}
 	g.oneFingerLastAt = now
-	return g.oneFingerFilter.Update(float64(p.X), float64(p.Y), now)
+	return rawDX, rawDY
 }
 func (g *GestureEngine) ProcessEvent(e InputEvent) {
 	if g.slotRawX == nil {
@@ -400,7 +392,6 @@ func (g *GestureEngine) frame() {
 		g.active = true
 		g.startCount = n
 		g.started = now
-		g.lastMoveAt = now
 		g.start = copyPoints(current)
 		g.prev = copyPoints(current)
 		g.moved = 0
@@ -517,6 +508,23 @@ func (g *GestureEngine) frame() {
 			g.secondTapOfLock = false
 			g.scrollSamples = nil
 			g.resetOneFingerState()
+		} else if !g.cooldown && g.mode == "move" && n == 2 {
+			// A late second finger joins an already committed cursor move. Rebase
+			// the gesture as a two-finger scroll and suppress right-click on lift.
+			g.mode = ""
+			g.suppressRightClick = true
+			g.startCount = 2
+			g.start = copyPoints(current)
+			g.prev = copyPoints(current)
+			g.initialCentroidX, g.initialCentroidY = centroid(current)
+			g.initialDist = pairDist(current)
+			g.initialSpread = spreadRadius(current)
+			g.moved = 0
+			g.shortcut = -1
+			g.doubleCandidate = false
+			g.secondTapOfLock = false
+			g.scrollSamples = nil
+			g.resetOneFingerState()
 		}
 	}
 	if g.active && n != 1 {
@@ -538,14 +546,16 @@ func (g *GestureEngine) frame() {
 	}
 }
 func (g *GestureEngine) moveDT(now time.Time) float64 {
-	dt := now.Sub(g.lastMoveAt).Seconds()
+	dt := now.Sub(g.prevFrameAt).Seconds()
+	if g.prevFrameAt.IsZero() || !g.prevFrameAt.Before(now) {
+		dt = 0.016
+	}
 	if dt < 0.004 {
 		dt = 0.004
 	}
-	if dt > 0.1 {
-		dt = 0.1
+	if dt > 0.25 {
+		dt = 0.25
 	}
-	g.lastMoveAt = now
 	return dt
 }
 func (g *GestureEngine) startPoint() TouchPoint {
@@ -605,7 +615,7 @@ func (g *GestureEngine) update(now time.Time, current map[int]TouchPoint) {
 			g.seedOneFinger(p, now)
 			return
 		}
-		fdx, fdy := g.updateOneFingerFilter(p, sp, now)
+		fdx, fdy := g.updateOneFinger(p, sp, now)
 		if g.dragLocked {
 			if now.Before(g.dragLockProbeUntil) {
 				return

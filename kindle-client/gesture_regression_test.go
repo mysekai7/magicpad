@@ -167,7 +167,7 @@ func TestSynDroppedCancelsAndClearsSlots(t *testing.T) {
 	}
 }
 
-func TestMoveDTIsBoundedAfterLongHold(t *testing.T) {
+func TestMoveDTUsesRealFrameIntervalAndBoundsLongGap(t *testing.T) {
 	g, r, c := newTestEngine()
 	frame(g, 0, 1, 400, 400)
 	syncFrame(g)
@@ -189,11 +189,25 @@ func TestMoveDTIsBoundedAfterLongHold(t *testing.T) {
 	if math.Abs(moves[0].DX-20*g.scale) > 0.01 {
 		t.Fatalf("first post-hold move=%+v, want raw 20px increment without catch-up", moves[0])
 	}
-	for _, m := range moves {
-		if m.DT < 0.004 || m.DT > 0.1 {
-			t.Fatalf("unbounded dt=%v in %+v", m.DT, moves)
+	if math.Abs(moves[0].DT-0.25) > 1e-9 || math.Abs(moves[1].DT-0.004) > 1e-9 {
+		t.Fatalf("unexpected post-hold frame intervals=%+v, want 0.25s then 0.004s", moves)
+	}
+
+	g, r, c = newTestEngine()
+	frame(g, 0, 1, 400, 400)
+	syncFrame(g)
+	c.Advance(247 * time.Millisecond)
+	frame(g, 0, 1, 420, 400)
+	syncFrame(g)
+	for _, m := range r.m {
+		if m.Type == "move" {
+			if math.Abs(m.DT-0.247) > 1e-9 {
+				t.Fatalf("stationary gap DT=%v in %+v, want 0.247s", m.DT, r.m)
+			}
+			return
 		}
 	}
+	t.Fatalf("messages=%+v, want a move after stationary gap", r.m)
 }
 
 func TestOneFingerSlotSwitchAfterTwoFingerDoesNotJump(t *testing.T) {

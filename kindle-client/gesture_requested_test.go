@@ -8,15 +8,15 @@ import (
 	"time"
 )
 
-func TestMicroMoveBreaksGraceWithOnlyCurrentFilteredDelta(t *testing.T) {
+func TestMicroMoveBreaksGraceWithOnlyCurrentRawDelta(t *testing.T) {
 	g, r, c := newTestEngine()
 	frame(g, 0, 1, 400, 400)
 	syncFrame(g)
 	c.Advance(5 * time.Millisecond)
 	frame(g, 0, 1, 418, 400)
 	syncFrame(g)
-	if len(r.m) != 1 || r.m[0].Type != "move" || r.m[0].DX <= 0 || r.m[0].DX >= 18*g.scale {
-		t.Fatalf("messages=%+v, want only the current filtered increment", r.m)
+	if len(r.m) != 1 || r.m[0].Type != "move" || r.m[0].DX != 18*g.scale {
+		t.Fatalf("messages=%+v, want only the current raw increment", r.m)
 	}
 }
 
@@ -201,15 +201,33 @@ func TestScrollTouchDownCancelsRecentMomentum(t *testing.T) {
 	}
 }
 
-func TestFastSwipeBreaksShieldWithOnlyIncrementalDelta(t *testing.T) {
+func TestFastSwipeBreaksShieldWithOnlyIncrementalRawDelta(t *testing.T) {
 	g, r, c := newTestEngine()
 	frame(g, 0, 1, 400, 400)
 	syncFrame(g)
 	c.Advance(20 * time.Millisecond)
 	frame(g, 0, 1, 412, 400)
 	syncFrame(g)
-	if len(r.m) != 1 || r.m[0].Type != "move" || r.m[0].DX <= 0 || r.m[0].DX >= 12*g.scale {
-		t.Fatalf("messages=%+v, want one incremental filtered move below the 12px raw jump", r.m)
+	if len(r.m) != 1 || r.m[0].Type != "move" || r.m[0].DX != 12*g.scale || math.Abs(r.m[0].DT-0.02) > 1e-9 {
+		t.Fatalf("messages=%+v, want one raw incremental move with the real 20ms frame interval", r.m)
+	}
+}
+
+func TestShieldBreakAt100msUsesPreviousFrameInterval(t *testing.T) {
+	g, r, c := newTestEngine()
+	frame(g, 0, 1, 400, 400)
+	syncFrame(g)
+	c.Advance(84 * time.Millisecond)
+	frame(g, 0, 1, 400, 400)
+	syncFrame(g)
+	c.Advance(16 * time.Millisecond)
+	frame(g, 0, 1, 412, 400)
+	syncFrame(g)
+	if len(r.m) != 1 || r.m[0].Type != "move" {
+		t.Fatalf("messages=%+v, want one move at shield break", r.m)
+	}
+	if r.m[0].DX != 12*g.scale || math.Abs(r.m[0].DT-0.016) > 1e-9 {
+		t.Fatalf("move=%+v, want raw 12px delta and 16ms frame interval", r.m[0])
 	}
 }
 
@@ -294,7 +312,7 @@ func TestStaggeredSecondFingerRebasesOnlySlowShortMove(t *testing.T) {
 		}
 	})
 
-	t.Run("fast long move stays move", func(t *testing.T) {
+	t.Run("late second finger rebases fast move into scroll", func(t *testing.T) {
 		g, r, c := newTestEngine()
 		frame(g, 0, 1, 400, 400)
 		syncFrame(g)
@@ -304,8 +322,31 @@ func TestStaggeredSecondFingerRebasesOnlySlowShortMove(t *testing.T) {
 		c.Advance(10 * time.Millisecond)
 		frame(g, 1, 2, 500, 400)
 		syncFrame(g)
-		if g.mode != "move" || len(r.m) == 0 || r.m[0].Type != "move" {
-			t.Fatalf("messages=%+v mode=%q, want move preserved", r.m, g.mode)
+		if g.mode != "" || len(r.m) == 0 || r.m[0].Type != "move" {
+			t.Fatalf("messages=%+v mode=%q, want move followed by a clean rebase", r.m, g.mode)
+		}
+		c.Advance(20 * time.Millisecond)
+		frame(g, 0, 1, 460, 400)
+		frame(g, 1, 2, 520, 400)
+		syncFrame(g)
+		seenScroll := false
+		for _, m := range r.m {
+			if m.Type == "scrollMove" {
+				seenScroll = true
+			}
+			if m.Type == "click" && m.Button == "right" {
+				t.Fatalf("messages=%+v, late two-finger landing emitted a spurious right-click", r.m)
+			}
+		}
+		if !seenScroll {
+			t.Fatalf("messages=%+v, want immediate two-finger scrolling after late landing", r.m)
+		}
+		lift(g, 0)
+		lift(g, 1)
+		for _, m := range r.m {
+			if m.Type == "click" && m.Button == "right" {
+				t.Fatalf("messages=%+v, late two-finger lift emitted a spurious right-click", r.m)
+			}
 		}
 	})
 }

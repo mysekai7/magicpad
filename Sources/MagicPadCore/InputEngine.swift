@@ -215,11 +215,13 @@ public final class CGInputEngine: InputInjecting, @unchecked Sendable {
     }
 
     private let titlebarDetector: TitlebarDetecting
+    private let now: () -> Date
     private var scrollRoute = ScrollGestureRouter()
     private var activeAXWindowDrag: AXWindowDrag?
 
-    public init(titlebarDetector: TitlebarDetecting = AXTitlebarDetector()) {
+    public init(titlebarDetector: TitlebarDetecting = AXTitlebarDetector(), now: @escaping () -> Date = Date.init) {
         self.titlebarDetector = titlebarDetector
+        self.now = now
     }
 
     public func isAccessibilityGranted(prompt: Bool) -> Bool {
@@ -233,6 +235,7 @@ public final class CGInputEngine: InputInjecting, @unchecked Sendable {
     public func move(dx: Double, dy: Double, dt: Double) {
         queue.async {
             self.cancelMomentum()
+            self.physics.resetIfStale(now: self.now())
             let p = self.physics.apply(dx: dx, dy: dy, dt: dt, sensitivity: self.sensitivity)
             self.postMove(p, eventType: .mouseMoved)
         }
@@ -241,9 +244,10 @@ public final class CGInputEngine: InputInjecting, @unchecked Sendable {
     public func click(button: MouseButton, count: Int) {
         queue.async {
             self.cancelMomentum()
+            self.physics.reset()
             let cgButton = self.cgButton(button)
             guard let pos = CGEvent(source: nil)?.location else { return }
-            let now = Date()
+            let now = self.now()
             let clickState: Int
             if count > 1 {
                 clickState = 1
@@ -285,6 +289,7 @@ public final class CGInputEngine: InputInjecting, @unchecked Sendable {
     public func dragMove(dx: Double, dy: Double, dt: Double) {
         queue.async {
             guard let button = self.activeDrag else { return }
+            self.physics.resetIfStale(now: self.now())
             let p = self.physics.apply(dx: dx, dy: dy, dt: dt, sensitivity: self.sensitivity)
             let eventType: CGEventType
             switch button {
@@ -304,13 +309,14 @@ public final class CGInputEngine: InputInjecting, @unchecked Sendable {
             guard let point = CGEvent(source: nil)?.location else { return }
             let target = self.activeDrag == nil ? self.titlebarDetector.draggableWindowTarget(at: point) : nil
             let route = self.scrollRoute.scrollStart(
-                now: Date(),
+                now: self.now(),
                 activeDrag: self.activeDrag != nil || self.activeAXWindowDrag != nil,
                 isOverTitlebar: target != nil
             )
             switch route {
             case .startWindowDrag:
                 self.scrollActive = false
+                self.physics.reset()
                 if let target, let axWindow = target.axWindow {
                     AXUIElementSetMessagingTimeout(axWindow, 0.03)
                     AXUIElementPerformAction(axWindow, kAXRaiseAction as CFString)
@@ -335,9 +341,11 @@ public final class CGInputEngine: InputInjecting, @unchecked Sendable {
 
     public func scrollMove(dx: Double, dy: Double) {
         queue.async {
-            switch self.scrollRoute.scrollMove(now: Date(), dx: dx, dy: dy) {
+            let timestamp = self.now()
+            switch self.scrollRoute.scrollMove(now: timestamp, dx: dx, dy: dy) {
             case let .windowDragMove(x, y, dt):
                 if var axDrag = self.activeAXWindowDrag {
+                    self.physics.resetIfStale(now: timestamp)
                     let p = self.physics.apply(dx: x * 1.54, dy: y * 1.54, dt: dt, sensitivity: self.sensitivity)
                     axDrag.origin.x += p.x
                     axDrag.origin.y += p.y
@@ -350,6 +358,7 @@ public final class CGInputEngine: InputInjecting, @unchecked Sendable {
                     return
                 }
                 guard self.activeDrag != nil else { return }
+                self.physics.resetIfStale(now: timestamp)
                 let p = self.physics.apply(dx: x * 1.54, dy: y * 1.54, dt: dt, sensitivity: self.sensitivity)
                 self.postMove(p, eventType: .leftMouseDragged)
             case let .scrollMove(x, y):
@@ -447,9 +456,10 @@ public final class CGInputEngine: InputInjecting, @unchecked Sendable {
 
     private func startDrag(button: MouseButton?, clickState explicitClickState: Int?) {
         guard activeDrag == nil else { return }
+        physics.reset()
         let cgButton = cgButton(button ?? .left)
         guard let pos = CGEvent(source: nil)?.location else { return }
-        let now = Date()
+        let now = self.now()
         let clickState: Int
         if let explicitClickState {
             clickState = explicitClickState
