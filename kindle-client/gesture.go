@@ -32,6 +32,10 @@ type scrollSample struct {
 	t    time.Time
 }
 
+type pendingMove struct {
+	dx, dy, dt float64
+}
+
 type GestureEngine struct {
 	sender                                          Sender
 	rotate                                          int
@@ -84,6 +88,9 @@ type GestureEngine struct {
 	prevFrameAt                                     time.Time
 	suppressRightClick                              bool
 	lastScrollEnd                                   time.Time
+	pendingMoves                                    []pendingMove
+	pendingMoveUntil                                time.Time
+	postScrollPending                               bool
 	stats                                           *StatsTracker
 	onExit                                          func()
 	onLightTap                                      func()
@@ -151,6 +158,9 @@ func (g *GestureEngine) Reset() {
 	g.prevFrameAt = time.Time{}
 	g.suppressRightClick = false
 	g.lastScrollEnd = time.Time{}
+	g.pendingMoves = nil
+	g.pendingMoveUntil = time.Time{}
+	g.postScrollPending = false
 	g.secondTapOfLock = false
 	g.armedDragLock = false
 	g.dragLockProbeUntil = time.Time{}
@@ -405,14 +415,19 @@ func (g *GestureEngine) frame() {
 		g.ignored = false
 		g.scrollSamples = nil
 		g.suppressRightClick = false
+		g.pendingMoves = nil
+		g.pendingMoveUntil = time.Time{}
+		g.postScrollPending = false
 		g.resetOneFingerState()
 		if n == 1 {
 			for _, p := range current {
 				g.seedOneFinger(p, now)
 			}
 		}
-		if !g.physLeftDown && !g.dragLocked && !g.lastScrollEnd.IsZero() && now.Sub(g.lastScrollEnd) <= 2500*time.Millisecond {
-			g.send(Message{Type: "cancel"})
+		if !g.physLeftDown && !g.dragLocked && !g.lastScrollEnd.IsZero() {
+			if sinceScroll := now.Sub(g.lastScrollEnd); sinceScroll >= 0 && sinceScroll <= 2500*time.Millisecond {
+				g.send(Message{Type: "cancel"})
+			}
 		}
 		if z, ok := g.shortcutFor(current); ok {
 			g.shortcut = z
@@ -461,10 +476,33 @@ func (g *GestureEngine) frame() {
 		} else {
 			g.doubleCandidate = false
 		}
+
+		if n == 1 && !g.physLeftDown && !g.dragLocked && !g.armedDragLock && !(g.doubleTapDrag && g.doubleCandidate) {
+			if !g.lastScrollEnd.IsZero() {
+				if sinceScroll := now.Sub(g.lastScrollEnd); sinceScroll >= 0 && sinceScroll <= 800*time.Millisecond {
+					g.postScrollPending = true
+					g.pendingMoveUntil = now.Add(80 * time.Millisecond)
+				}
+			}
+			if g.pendingMoveUntil.IsZero() {
+				g.pendingMoveUntil = now.Add(35 * time.Millisecond)
+			}
+		}
 	}
 
 	if g.active && !startedThisFrame && n > prevCount {
+		dropPendingMoves := func() {
+			if len(g.pendingMoves) > 0 {
+				g.pendingMoves = nil
+				if g.stats != nil {
+					g.stats.RecordCounter("pre2f_drop")
+				}
+			}
+			g.pendingMoveUntil = time.Time{}
+			g.postScrollPending = false
+		}
 		if g.dragLocked && n >= 2 {
+			dropPendingMoves()
 			if n == 2 && g.stats != nil {
 				g.stats.RecordCounter("rclick_rebase")
 			}
@@ -485,6 +523,7 @@ func (g *GestureEngine) frame() {
 			g.scrollSamples = nil
 			g.resetOneFingerState()
 		} else if !g.cooldown && (g.mode == "" || (g.mode == "move" && now.Sub(g.started) <= 120*time.Millisecond && g.moved < 35 && g.oneFingerSpeed < 800)) {
+			dropPendingMoves()
 			if g.mode == "move" && n == 2 && g.stats != nil {
 				g.stats.RecordCounter("rclick_rebase")
 			}
@@ -509,8 +548,12 @@ func (g *GestureEngine) frame() {
 			g.scrollSamples = nil
 			g.resetOneFingerState()
 		} else if !g.cooldown && g.mode == "move" && n == 2 {
+			dropPendingMoves()
 			// A late second finger joins an already committed cursor move. Rebase
 			// the gesture as a two-finger scroll and suppress right-click on lift.
+			if g.stats != nil {
+				g.stats.RecordCounter("rclick_rebase")
+			}
 			g.mode = ""
 			g.suppressRightClick = true
 			g.startCount = 2
@@ -705,9 +748,21 @@ func (g *GestureEngine) update(now time.Time, current map[int]TouchPoint) {
 			}
 			g.mode = "move"
 		}
-		if g.mode == "move" && (fdx != 0 || fdy != 0) {
-			dt := g.moveDT(now)
-			g.send(Message{Type: "move", DX: fdx * g.scale, DY: fdy * g.scale, DT: dt})
+		if g.mode == "move" {
+			if !g.pendingMoveUntil.IsZero() && now.Before(g.pendingMoveUntil) {
+				if fdx != 0 || fdy != 0 {
+					g.pendingMoves = append(g.pendingMoves, pendingMove{dx: fdx * g.scale, dy: fdy * g.scale, dt: g.moveDT(now)})
+				}
+			} else {
+				for _, m := range g.pendingMoves {
+					g.send(Message{Type: "move", DX: m.dx, DY: m.dy, DT: m.dt})
+				}
+				g.pendingMoves = nil
+				if fdx != 0 || fdy != 0 {
+					dt := g.moveDT(now)
+					g.send(Message{Type: "move", DX: fdx * g.scale, DY: fdy * g.scale, DT: dt})
+				}
+			}
 		}
 	case 2:
 		if g.startCount >= 3 && g.mode == "" {
@@ -746,8 +801,22 @@ func (g *GestureEngine) update(now time.Time, current map[int]TouchPoint) {
 			}
 		}
 		if g.mode == "scroll" {
+			if len(g.prev) != 2 {
+				g.scrollSamples = []scrollSample{{x: cx, y: cy, t: now}}
+				if g.stats != nil {
+					g.stats.RecordCounter("scroll_rejoin")
+				}
+				return
+			}
 			pcx, pcy := centroid(g.prev)
 			dx, dy := cx-pcx, cy-pcy
+			if math.Abs(dx) > 350 || math.Abs(dy) > 350 {
+				if g.stats != nil {
+					g.stats.RecordCounter("spike_drop")
+				}
+				g.scrollSamples = []scrollSample{{x: cx, y: cy, t: now}}
+				return
+			}
 			ss := g.scale * 0.65
 			g.send(Message{Type: "scrollMove", DX: dx * ss, DY: dy * ss})
 			g.scrollSamples = append(g.scrollSamples, scrollSample{x: cx, y: cy, t: now})
@@ -818,6 +887,19 @@ func (g *GestureEngine) finish(now time.Time) {
 		ss := g.scale * 0.65
 		g.send(Message{Type: "scrollEnd", VX: vx * ss, VY: vy * ss})
 		g.lastScrollEnd = now
+	}
+	if g.mode == "move" && len(g.pendingMoves) > 0 {
+		if g.postScrollPending {
+			g.pendingMoves = nil
+			if g.stats != nil {
+				g.stats.RecordCounter("pre2f_drop")
+			}
+		} else {
+			for _, m := range g.pendingMoves {
+				g.send(Message{Type: "move", DX: m.dx, DY: m.dy, DT: m.dt})
+			}
+			g.pendingMoves = nil
+		}
 	}
 	if g.mode == "drag" {
 		g.send(Message{Type: "dragEnd"})
@@ -899,6 +981,9 @@ func (g *GestureEngine) resetAfterAllUp() {
 	g.shortcut = -1
 	g.scrollSamples = nil
 	g.suppressRightClick = false
+	g.pendingMoves = nil
+	g.pendingMoveUntil = time.Time{}
+	g.postScrollPending = false
 	g.resetOneFingerState()
 	g.dragLockProbeUntil = time.Time{}
 }

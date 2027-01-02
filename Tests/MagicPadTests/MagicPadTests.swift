@@ -420,6 +420,71 @@ final class ScrollGestureRouterTests: XCTestCase {
         XCTAssertEqual(router.scrollMove(now: rolledBack.addingTimeInterval(0.02), dx: 12, dy: 0), .scrollMove(dx: 12, dy: 0))
         XCTAssertEqual(router.scrollEnd(vx: 150, vy: 0), .endScroll(vx: 150, vy: 0))
     }
+
+    func testScrollContinuationForcesScrollingOverTitlebarUntilActivityOrTimeout() {
+        var router = ScrollGestureRouter()
+        let start = Date(timeIntervalSince1970: 100)
+        XCTAssertEqual(router.scrollStart(now: start, activeDrag: false, isOverTitlebar: false), .startScroll)
+        XCTAssertEqual(router.scrollEnd(now: start.addingTimeInterval(0.2), vx: 100, vy: 50), .endScroll(vx: 100, vy: 50))
+        XCTAssertTrue(router.isInScrollContinuation(now: start.addingTimeInterval(0.7)))
+        XCTAssertEqual(router.scrollStart(now: start.addingTimeInterval(0.3), activeDrag: false, isOverTitlebar: true), .startScroll)
+        XCTAssertEqual(router.scrollEnd(now: start.addingTimeInterval(0.31), vx: 0, vy: 0), .endScroll(vx: 0, vy: 0))
+
+        router.notePointerActivity()
+        XCTAssertFalse(router.isInScrollContinuation(now: start.addingTimeInterval(0.4)))
+        XCTAssertEqual(router.scrollStart(now: start.addingTimeInterval(0.4), activeDrag: false, isOverTitlebar: true), .startWindowDrag)
+        XCTAssertEqual(router.scrollEnd(now: start.addingTimeInterval(0.41), vx: 0, vy: 0), .endWindowDrag)
+
+        XCTAssertEqual(router.scrollStart(now: start.addingTimeInterval(1.2), activeDrag: false, isOverTitlebar: true), .startWindowDrag)
+    }
+
+    func testScrollContinuationSurvivesCancelResetUntilTimeoutOrPointerActivity() {
+        var router = ScrollGestureRouter()
+        let start = Date(timeIntervalSince1970: 200)
+        XCTAssertEqual(router.scrollStart(now: start, activeDrag: false, isOverTitlebar: false), .startScroll)
+        XCTAssertEqual(router.scrollEnd(now: start.addingTimeInterval(0.2), vx: 0, vy: 120), .endScroll(vx: 0, vy: 120))
+        // Kindle sends a momentum-cancel message (releaseAll) at the start of the next scroll swipe.
+        router.reset(preserveScrollContinuation: true)
+        XCTAssertTrue(router.isInScrollContinuation(now: start.addingTimeInterval(0.35)))
+        XCTAssertEqual(router.scrollStart(now: start.addingTimeInterval(0.35), activeDrag: false, isOverTitlebar: true), .startScroll)
+        XCTAssertEqual(router.scrollEnd(now: start.addingTimeInterval(0.4), vx: 0, vy: 0), .endScroll(vx: 0, vy: 0))
+        router.reset(preserveScrollContinuation: true)
+        // After timeout (>0.7s), titlebar drag is allowed again.
+        XCTAssertFalse(router.isInScrollContinuation(now: start.addingTimeInterval(1.2)))
+        XCTAssertEqual(router.scrollStart(now: start.addingTimeInterval(1.2), activeDrag: false, isOverTitlebar: true), .startWindowDrag)
+    }
+
+    func testInputEngineSkipsTitlebarProbeAcrossReleaseAllScrollContinuation() {
+        final class SpyDetector: TitlebarDetecting, @unchecked Sendable {
+            let lock = NSLock()
+            var probeCount = 0
+            func isOverDraggableTitlebar(at point: CGPoint) -> Bool {
+                lock.withLock { probeCount += 1 }
+                return false
+            }
+            func draggableWindowTarget(at point: CGPoint) -> WindowDragTarget? {
+                lock.withLock { probeCount += 1 }
+                return nil
+            }
+        }
+        let detector = SpyDetector()
+        let clockLock = NSLock()
+        var currentTime = Date(timeIntervalSince1970: 500)
+        let engine = CGInputEngine(titlebarDetector: detector, now: { clockLock.withLock { currentTime } })
+
+        engine.scrollStart()
+        clockLock.withLock { currentTime = currentTime.addingTimeInterval(0.1) }
+        engine.scrollEnd(vx: 0, vy: 100)
+        // Simulate Kindle's momentum-cancel before next scroll swipe within 0.7s.
+        clockLock.withLock { currentTime = currentTime.addingTimeInterval(0.2) }
+        engine.releaseAll()
+        let probesBeforeContinuation = detector.lock.withLock { detector.probeCount }
+        engine.scrollStart()
+        engine.scrollEnd(vx: 0, vy: 0)
+        engine.releaseAll()
+        let probesAfterContinuation = detector.lock.withLock { detector.probeCount }
+        XCTAssertEqual(probesAfterContinuation, probesBeforeContinuation)
+    }
 }
 
 final class DisplayGeometryTests: XCTestCase {
@@ -466,6 +531,15 @@ final class DisplayGeometryTests: XCTestCase {
         let slow = physics.apply(dx: 10, dy: 0, dt: 0.1, sensitivity: 1.3)
 
         XCTAssertEqual(slow.x, 9, accuracy: 1)
+        XCTAssertLessThan(physics.remX, 1)
+    }
+
+    func testPointerPhysicsResetClearsSpeedAcrossScrollBoundaries() {
+        var physics = PointerPhysics()
+        _ = physics.apply(dx: 220, dy: 0, dt: 0.01, sensitivity: 1.3)
+        physics.reset()
+        let firstMoveAfterScroll = physics.apply(dx: 10, dy: 0, dt: 0.1, sensitivity: 1.3)
+        XCTAssertEqual(firstMoveAfterScroll.x, 9, accuracy: 1)
         XCTAssertLessThan(physics.remX, 1)
     }
 

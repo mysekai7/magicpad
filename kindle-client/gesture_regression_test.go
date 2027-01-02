@@ -117,10 +117,9 @@ func TestCooldownClearsBetweenScrollAndMove(t *testing.T) {
 	syncFrame(g)
 	for _, m := range r.m[before:] {
 		if m.Type == "move" {
-			return
+			t.Fatalf("post-scroll brush emitted move: %+v", r.m[before:])
 		}
 	}
-	t.Fatalf("second gesture did not move: %+v", r.m[before:])
 }
 
 func TestPhysicalQuickTapHasOnlyDragPairAndFingerLiftKeepsDragHeld(t *testing.T) {
@@ -326,8 +325,12 @@ func TestSingleFrameSpikeGuardBoundary(t *testing.T) {
 	c.Advance(20 * time.Millisecond)
 	frame(g, 0, 1, 540, 400)
 	syncFrame(g)
+	if len(r.m) != 0 {
+		t.Fatalf("expected 340px flick to remain buffered, got %+v", r.m)
+	}
+	lift(g, 0)
 	if len(r.m) != 1 || r.m[0].Type != "move" {
-		t.Fatalf("expected 340px flick to emit move, got %+v", r.m)
+		t.Fatalf("expected 340px flick to replay on lift, got %+v", r.m)
 	}
 
 	// Corrupt single-frame teleport (360px > 350px) must be ignored.

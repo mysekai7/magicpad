@@ -15,8 +15,12 @@ func TestMicroMoveBreaksGraceWithOnlyCurrentRawDelta(t *testing.T) {
 	c.Advance(5 * time.Millisecond)
 	frame(g, 0, 1, 418, 400)
 	syncFrame(g)
+	if len(r.m) != 0 {
+		t.Fatalf("messages=%+v, want the first move buffered", r.m)
+	}
+	lift(g, 0)
 	if len(r.m) != 1 || r.m[0].Type != "move" || r.m[0].DX != 18*g.scale {
-		t.Fatalf("messages=%+v, want only the current raw increment", r.m)
+		t.Fatalf("messages=%+v, want only the current raw increment on lift", r.m)
 	}
 }
 
@@ -208,8 +212,12 @@ func TestFastSwipeBreaksShieldWithOnlyIncrementalRawDelta(t *testing.T) {
 	c.Advance(20 * time.Millisecond)
 	frame(g, 0, 1, 412, 400)
 	syncFrame(g)
+	if len(r.m) != 0 {
+		t.Fatalf("messages=%+v, want one buffered raw incremental move", r.m)
+	}
+	lift(g, 0)
 	if len(r.m) != 1 || r.m[0].Type != "move" || r.m[0].DX != 12*g.scale || math.Abs(r.m[0].DT-0.02) > 1e-9 {
-		t.Fatalf("messages=%+v, want one raw incremental move with the real 20ms frame interval", r.m)
+		t.Fatalf("messages=%+v, want one raw incremental move with the real 20ms frame interval on lift", r.m)
 	}
 }
 

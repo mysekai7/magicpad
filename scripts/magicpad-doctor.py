@@ -23,7 +23,7 @@ from typing import Any, Iterable
 EVENT_NAMES = {"move", "click_l", "click_r", "click_m", "scroll", "pinch", "swipe", "drag", "shortcut"}
 DIAG_NAMES = {
     "spike_drop", "syn_drop", "shield_break", "drag_lock", "drag_lock_to",
-    "rclick_rebase", "untap_1f", "untap_2f", "untap_3f",
+    "rclick_rebase", "pre2f_drop", "scroll_rejoin", "untap_1f", "untap_2f", "untap_3f",
 }
 
 
@@ -311,6 +311,13 @@ def _gesture_findings(sessions: list[Session]) -> list[dict[str, str]]:
         count = stats.diag.get(name, 0)
         if count > 0:
             findings.append(_finding("warn", name, title, f"{name}={count}", rec))
+    for name, title in (
+        ("pre2f_drop", "Pending cursor moves dropped before two-finger routing"),
+        ("scroll_rejoin", "Scroll rejoin frames were guarded"),
+    ):
+        count = stats.diag.get(name, 0)
+        if count > 0:
+            findings.append(_finding("info", name, title, f"{name}={count}", "Review the guarded gesture transitions in session telemetry."))
     click_l = stats.events.get("click_l", 0)
     untap_1f = stats.diag.get("untap_1f", 0)
     denominator = click_l + untap_1f

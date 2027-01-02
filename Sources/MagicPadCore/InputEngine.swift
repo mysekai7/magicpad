@@ -56,14 +56,26 @@ public struct ScrollGestureRouter: Sendable {
     private var scrollSamples = [ScrollSample]()
     private var scrollPosition = (x: 0.0, y: 0.0)
     private var unlockFrames = 0
+    private var lastScrollEndAt: Date?
 
     public init() {}
+
+    public func isInScrollContinuation(now: Date) -> Bool {
+        guard let lastScrollEndAt else { return false }
+        let elapsed = now.timeIntervalSince(lastScrollEndAt)
+        return elapsed >= 0 && elapsed <= 0.7
+    }
+
+    public mutating func notePointerActivity() {
+        lastScrollEndAt = nil
+    }
 
     public mutating func scrollStart(now: Date, activeDrag: Bool, isOverTitlebar: Bool) -> Route {
         guard case .inactive = state else { return .none }
         resetAxisLock()
-        if !activeDrag && isOverTitlebar {
+        if !activeDrag && isOverTitlebar && !isInScrollContinuation(now: now) {
             state = .windowDragging(lastMoveAt: now)
+            lastScrollEndAt = nil
             return .startWindowDrag
         }
         scrollSamples.append(ScrollSample(x: 0, y: 0, at: now))
@@ -86,7 +98,7 @@ public struct ScrollGestureRouter: Sendable {
         }
     }
 
-    public mutating func scrollEnd(vx: Double, vy: Double) -> Route {
+    public mutating func scrollEnd(now: Date = Date(), vx: Double, vy: Double) -> Route {
         switch state {
         case .windowDragging:
             state = .inactive
@@ -94,6 +106,7 @@ public struct ScrollGestureRouter: Sendable {
             return .endWindowDrag
         case .scrolling:
             state = .inactive
+            lastScrollEndAt = now
             let route: Route
             switch axisLock {
             case .vertical:
@@ -111,8 +124,11 @@ public struct ScrollGestureRouter: Sendable {
         }
     }
 
-    public mutating func reset() {
+    public mutating func reset(preserveScrollContinuation: Bool = false) {
         state = .inactive
+        if !preserveScrollContinuation {
+            lastScrollEndAt = nil
+        }
         resetAxisLock()
     }
 
@@ -235,6 +251,7 @@ public final class CGInputEngine: InputInjecting, @unchecked Sendable {
     public func move(dx: Double, dy: Double, dt: Double) {
         queue.async {
             self.cancelMomentum()
+            self.scrollRoute.notePointerActivity()
             self.physics.resetIfStale(now: self.now())
             let p = self.physics.apply(dx: dx, dy: dy, dt: dt, sensitivity: self.sensitivity)
             self.postMove(p, eventType: .mouseMoved)
@@ -244,6 +261,7 @@ public final class CGInputEngine: InputInjecting, @unchecked Sendable {
     public func click(button: MouseButton, count: Int) {
         queue.async {
             self.cancelMomentum()
+            self.scrollRoute.notePointerActivity()
             self.physics.reset()
             let cgButton = self.cgButton(button)
             guard let pos = CGEvent(source: nil)?.location else { return }
@@ -282,6 +300,7 @@ public final class CGInputEngine: InputInjecting, @unchecked Sendable {
     public func dragStart(button: MouseButton?, clickState explicitClickState: Int? = nil) {
         queue.async {
             self.cancelMomentum()
+            self.scrollRoute.notePointerActivity()
             self.startDrag(button: button, clickState: explicitClickState)
         }
     }
@@ -306,12 +325,16 @@ public final class CGInputEngine: InputInjecting, @unchecked Sendable {
     public func scrollStart() {
         queue.async {
             self.cancelMomentum()
+            let timestamp = self.now()
             guard let point = CGEvent(source: nil)?.location else { return }
-            let target = self.activeDrag == nil ? self.titlebarDetector.draggableWindowTarget(at: point) : nil
+            let inContinuation = self.scrollRoute.isInScrollContinuation(now: timestamp)
+            let target = self.activeDrag == nil && self.activeAXWindowDrag == nil && !inContinuation
+                ? self.titlebarDetector.draggableWindowTarget(at: point)
+                : nil
             let route = self.scrollRoute.scrollStart(
-                now: self.now(),
+                now: timestamp,
                 activeDrag: self.activeDrag != nil || self.activeAXWindowDrag != nil,
-                isOverTitlebar: target != nil
+                isOverTitlebar: !inContinuation && target != nil
             )
             switch route {
             case .startWindowDrag:
@@ -328,6 +351,7 @@ public final class CGInputEngine: InputInjecting, @unchecked Sendable {
                     self.startDrag(button: .left, clickState: 1)
                 }
             case .startScroll:
+                self.physics.reset()
                 self.scrollActive = true
                 self.hasSentScrollBegan = false
                 self.scrollRemX = 0
@@ -374,10 +398,12 @@ public final class CGInputEngine: InputInjecting, @unchecked Sendable {
 
     public func scrollEnd(vx: Double, vy: Double) {
         queue.async {
-            switch self.scrollRoute.scrollEnd(vx: vx, vy: vy) {
+            let timestamp = self.now()
+            switch self.scrollRoute.scrollEnd(now: timestamp, vx: vx, vy: vy) {
             case .endWindowDrag:
                 self.endDrag()
             case let .endScroll(x, y):
+                self.physics.reset()
                 guard self.scrollActive else { return }
                 self.postScroll(dx: 0, dy: 0, phase: 4, momentum: 0)
                 self.scrollActive = false
@@ -443,7 +469,7 @@ public final class CGInputEngine: InputInjecting, @unchecked Sendable {
     public func releaseAll() {
         queue.sync {
             self.endDrag()
-            self.scrollRoute.reset()
+            self.scrollRoute.reset(preserveScrollContinuation: true)
             self.scrollActive = false
             self.hasSentScrollBegan = false
             self.scrollRemX = 0
@@ -561,6 +587,7 @@ public final class CGInputEngine: InputInjecting, @unchecked Sendable {
     }
 
     private func endDrag() {
+        let hadDrag = activeDrag != nil || activeAXWindowDrag != nil
         defer {
             activeAXWindowDrag = nil
             activeDrag = nil
@@ -571,7 +598,7 @@ public final class CGInputEngine: InputInjecting, @unchecked Sendable {
                 activeDragExplicitClickState = false
             }
             physics.reset()
-            scrollRoute.reset()
+            scrollRoute.reset(preserveScrollContinuation: !hadDrag)
         }
         guard let button = activeDrag else { return }
         if let pos = CGEvent(source: nil)?.location {

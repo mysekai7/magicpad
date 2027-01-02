@@ -20,7 +20,7 @@ NEW_STATS = (
     "frames=120 hz=49.0 dt_avg_ms=20.4 dt_max_ms=42.0 "
     "events=move:100,click_l:15,click_r:2,click_m:0,scroll:4,pinch:0,swipe:0,drag:0,shortcut:0 "
     "untapped=20 taps=20 tap_avg_ms=100.0 tap_max_ms=330.0 travel_avg_px=4.0 travel_max_px=17.6 "
-    "diag=spike_drop:1,syn_drop:2,shield_break:0,drag_lock:0,drag_lock_to:1,rclick_rebase:0,untap_1f:5,untap_2f:11,untap_3f:0"
+    "diag=spike_drop:1,syn_drop:2,shield_break:0,drag_lock:0,drag_lock_to:1,rclick_rebase:0,pre2f_drop:0,scroll_rejoin:0,untap_1f:5,untap_2f:11,untap_3f:0"
 )
 OLD_STATS = (
     "frames=100 hz=60.0 dt_avg_ms=16.6 dt_max_ms=30.0 scroll_h:3 "
@@ -69,6 +69,17 @@ class DoctorTests(unittest.TestCase):
         codes = {f["code"] for f in findings}
         self.assertIn("session_recent_restart", codes)
         self.assertNotIn("low_frame_rate", codes)
+
+    def test_guard_diagnostics_are_info_findings(self):
+        stats = NEW_STATS.replace("pre2f_drop:0,scroll_rejoin:0", "pre2f_drop:2,scroll_rejoin:1")
+        sessions = doctor.parse_log_text(
+            "2027-01-01T00:00:00Z event=start rotate=0\n"
+            "2027-01-01T00:00:01Z event=stats " + stats
+        )
+        findings = doctor.analyze(sessions)
+        guarded = {f["code"]: f for f in findings if f["code"] in {"pre2f_drop", "scroll_rejoin"}}
+        self.assertEqual(set(guarded), {"pre2f_drop", "scroll_rejoin"})
+        self.assertTrue(all(item["severity"] == "info" for item in guarded.values()))
 
     def test_live_state_rules_and_redaction(self):
         findings = doctor.analyze([], {"process_count": 2, "usb_interface_up": True, "connection_transport": "WIFI", "swap_used_pct": 90, "swap_used_mb": 6000}, {"fb_rotate": 1, "rss_kb": 40000, "running": False})
